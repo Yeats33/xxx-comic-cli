@@ -18,7 +18,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<id>[A-Za-z0-9_-]+)(?:/|[?#]|$)",
     chapter_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<work>[A-Za-z0-9_-]+)/chapter/(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://www.copymanga.tv/comic/example-work/",
-    reason: "API v3 comic2 and paginated groups. chapter2 requires an authorized token.",
+    reason: "Set XXX_COMIC_COPYMANGA_TOKEN explicitly for chapter2. Browser credentials and generated accounts are not used.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -89,7 +89,7 @@ fn get(session: &mut Session, path: &str, chapter: bool) -> Result<Value, String
         let token = session
             .credential
             .as_ref()
-            .ok_or("chapter2 requires an authorized XXX_COMIC_COPYMANGA_TOKEN")?;
+            .ok_or("CopyManga chapter2 requires the user to explicitly configure XXX_COMIC_COPYMANGA_TOKEN. Browser credentials and generated accounts are not used.")?;
         h.insert("authorization", secret(&format!("Token {token}"))?);
     }
     let url = format!("https://{}/api/v3/{path}", session.api_host);
@@ -238,10 +238,11 @@ mod tests {
             Ok((200, json!({"code":200,"results":results}).to_string()))
         }));
         session.chapter = Some("second".into());
-        assert!(resolve(&mut session, "slug")
-            .err()
-            .unwrap()
-            .contains("TOKEN"));
+        let missing_token = resolve(&mut session, "slug").err().unwrap();
+        assert!(missing_token.contains("chapter2"));
+        assert!(missing_token.contains("XXX_COMIC_COPYMANGA_TOKEN"));
+        assert!(missing_token.contains("explicitly configure"));
+        assert!(missing_token.contains("Browser credentials"));
         session.credential = Some("fixture".into());
         let book = resolve(&mut session, "slug").unwrap();
         assert_eq!(book.chapters[0].id, "first");

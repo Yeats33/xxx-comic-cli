@@ -26,9 +26,9 @@ The exact stage JSON and a concise field-level summary are retained in `/tmp`.
 
 | Site | Selected work | Result | Summary |
 | --- | --- | --- | --- |
-| Bilibili Manga | `mc12345` | blocked | `ComicDetail` returned business code 99 and requested a complete `XXX_COMIC_BILIBILI_COOKIE`. No work, chapter, image, failed-page, hash, or manifest data was produced. |
-| CopyManga | `haizeiwang` | blocked at download | Public `comic2` and paginated chapter discovery succeeded for `海贼王`, work `copymanga:haizeiwang`, with 407 chapters. `chapter2` was blocked because `XXX_COMIC_COPYMANGA_TOKEN` was absent. |
-| Manhuagui | `12345` | blocked by current network | The public work request timed out after four adapter attempts. No work, chapter, image, failed-page, hash, or manifest data was produced. |
+| Bilibili Manga | `mc12345` | blocked | `ComicDetail` returned business code 99 and the blocked response instructs the user to explicitly configure `XXX_COMIC_BILIBILI_COOKIE` before `ComicDetail/GetImageIndex`. Browser Cookie storage is not read. No work, chapter, image, failed-page, hash, or manifest data was produced. |
+| CopyManga | `haizeiwang` | blocked at download | Public `comic2` and paginated chapter discovery succeeded for `海贼王`, work `copymanga:haizeiwang`, with 407 chapters. The blocked response explains that `chapter2` requires the user to explicitly configure `XXX_COMIC_COPYMANGA_TOKEN`. |
+| Manhuagui | `12345` | blocked by current network | The public work request timed out after four adapter attempts. The next action is to retry later because the public endpoint is unreachable. The response does not suggest bypassing access controls. No work, chapter, image, failed-page, hash, or manifest data was produced. |
 
 The exact reports and summaries are
 
@@ -38,6 +38,12 @@ The exact reports and summaries are
 - `/tmp/xxx-comic-copymanga-xpystmav/summary.json`
 - `/tmp/xxx-comic-manhuagui-yiljd11t/report.json`
 - `/tmp/xxx-comic-manhuagui-yiljd11t/summary.json`
+
+The post-change blocked JSON checks were also written to
+
+- `/tmp/xxx-comic-bilibili-blocked-v2.json`
+- `/tmp/xxx-comic-copymanga-blocked-v2.json`
+- `/tmp/xxx-comic-manhuagui-blocked-v2.json`
 
 ## Upstream implementation comparison
 

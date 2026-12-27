@@ -18,7 +18,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:manga\.)?bilibili\.com/(?:detail/)?(?P<id>mc\d+|\d+)(?:[/?#]|$)",
     chapter_pattern: r"^https://(?:manga\.)?bilibili\.com/(?:detail/)?(?P<work>mc\d+|\d+)/(?:chapter/)?(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://manga.bilibili.com/detail/mc12345",
-    reason: "Twirp detail/index/token. A complete authorized web Cookie may be required.",
+    reason: "Set XXX_COMIC_BILIBILI_COOKIE explicitly to call ComicDetail and GetImageIndex when required. Browser Cookie storage is not read.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -128,7 +128,7 @@ fn rpc(session: &mut Session, method: &str, page: &str, body: Value) -> Result<V
     match code {
         0 if !reply["data"].is_null() => Ok(reply["data"].take()),
         99 => Err(format!(
-            "{method} code 99. Set a complete authorized XXX_COMIC_BILIBILI_COOKIE."
+            "{method} returned business code 99. Configure XXX_COMIC_BILIBILI_COOKIE explicitly before calling ComicDetail/GetImageIndex. Browser Cookie storage is not read."
         )),
         _ => Err(format!("{method} rejected or missing data (code {code}).")),
     }
@@ -266,6 +266,10 @@ mod tests {
             Ok((200, json!({"code":99,"msg":"sensitive"}).to_string()))
         }));
         let err = resolve(&mut session, "mc123").err().unwrap();
-        assert!(err.contains("99") && !err.contains("sensitive"));
+        assert!(err.contains("business code 99"));
+        assert!(err.contains("XXX_COMIC_BILIBILI_COOKIE"));
+        assert!(err.contains("ComicDetail/GetImageIndex"));
+        assert!(err.contains("Browser Cookie storage is not read"));
+        assert!(!err.contains("sensitive"));
     }
 }

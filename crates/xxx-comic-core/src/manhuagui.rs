@@ -19,7 +19,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:www\.)?manhuagui\.com/comic/(?P<id>[A-Za-z0-9_-]+)(?:/|[?#]|$)",
     chapter_pattern: r"^https://(?:www\.)?manhuagui\.com/comic/(?P<work>[A-Za-z0-9_-]+)/(?P<chapter>[A-Za-z0-9_-]+)\.html(?:[?#]|$)",
     fixture_url: "https://www.manhuagui.com/comic/12345/",
-    reason: "HTML chapter lists and static LZ-String chapter payload parsing.",
+    reason: "The public Manhuagui endpoint is unreachable. Retry later and do not bypass access controls.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -246,6 +246,13 @@ fn parse_images(html: &str, id: &str, chapter: &str) -> Result<Vec<String>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unreachable_public_endpoint_recommends_retry_without_bypass() {
+        assert!(DEFINITION.reason.contains("unreachable"));
+        assert!(DEFINITION.reason.contains("Retry later"));
+        assert!(DEFINITION.reason.contains("do not bypass access controls"));
+    }
+
     #[test]
     fn viewstate_and_visible_lists_use_same_order() {
         let list = r#"<div class="chapter-list"><ul><li><a href="/comic/7/9.html" title="two"></a></li><li><a href="/comic/7/8.html" title="one"></a></li></ul></div>"#;

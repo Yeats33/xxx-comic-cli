@@ -557,15 +557,16 @@ pub(crate) fn download_with_headers(
         .difference(&seen_keys)
         .map(|(_, ordinal)| *ordinal)
         .collect::<Vec<_>>();
-    let expected_order = request
+    let mut expected_order = request
         .pages
         .iter()
-        .map(|page| (page.chapter_id.clone(), page.ordinal))
+        .map(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()))
         .collect::<Vec<_>>();
+    expected_order.sort();
     let actual_order = pages
         .iter()
         .filter(|page| page.error.is_none())
-        .map(|page| (page.chapter_id.clone(), page.ordinal))
+        .map(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()))
         .collect::<Vec<_>>();
     let ordered = actual_order == expected_order;
     let downloaded_pages = pages.iter().filter(|page| page.error.is_none()).count();
@@ -920,6 +921,58 @@ mod tests {
         assert_eq!(manifest.completeness.failed_pages, vec!["missing"]);
         let _ = fs::remove_dir_all(output);
     }
+
+    #[test]
+    fn sorts_concurrent_manifest_pages_and_marks_complete() {
+        let root = std::env::temp_dir().join(format!("xxx-download-ordered-{}", now_string()));
+        let output = root.join("output");
+        fs::create_dir_all(&root).unwrap();
+        let mut pages = Vec::new();
+        for ordinal in (1..=8).rev() {
+            let image_path = root.join(format!("image-{ordinal}.png"));
+            let image =
+                image::ImageBuffer::from_pixel(ordinal, 1, image::Rgb([ordinal as u8, 0, 0]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            fs::write(&image_path, bytes.into_inner()).unwrap();
+            pages.push(DownloadPage {
+                page_id: format!("page-{ordinal}"),
+                chapter_id: "chapter".into(),
+                ordinal,
+                locator: format!("file://{}", image_path.display()),
+                source_url: "file://fixture".into(),
+                media_type: Some("image/png".into()),
+                provenance: Provenance {
+                    adapter_id: "fixture".into(),
+                    source_url: "file://fixture".into(),
+                    observed_at: None,
+                    evidence: vec![],
+                },
+            });
+        }
+        let mut request = DownloadRequest::offline("edition", pages, &output);
+        request.max_concurrency = 8;
+
+        let manifest = download(request).unwrap();
+
+        assert_eq!(
+            manifest
+                .pages
+                .iter()
+                .map(|page| page.ordinal)
+                .collect::<Vec<_>>(),
+            (1..=8).collect::<Vec<_>>()
+        );
+        assert!(manifest.completeness.ordered);
+        assert!(manifest.completeness.complete);
+        assert!(manifest.completeness.failed_pages.is_empty());
+        assert!(manifest.completeness.duplicate_pages.is_empty());
+        assert!(manifest.completeness.missing_ordinals.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn rejects_bad_signature() {
         assert!(validate_image(200, Some("image/png"), b"not image", 100).is_err());

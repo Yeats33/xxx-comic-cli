@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:manga\.)?bilibili\.com/detail/(?P<id>mc\d+|\d+)(?:[/?#]|$)",
     chapter_pattern: r"^https://(?:manga\.)?bilibili\.com/detail/(?P<work>mc\d+|\d+)/chapter/(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://manga.bilibili.com/detail/mc12345",
-    reason: "Bilibili Manga requires site-specific JSON/login/token handling that is intentionally not implemented in the offline core.",
+    reason: "The 2026-12-27 public detail response is a JavaScript-required HTML shell with no static chapter or image locators. No login, token, script execution, or API bypass is allowed.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://hitomi\.la/(?:galleries/(?P<id>\d+)|doujinshi/[A-Za-z0-9_-]+-(?P<slug_id>\d+))\.html(?:[?#]|$)",
     chapter_pattern: r"^https://hitomi\.la/(?:galleries/(?P<work>\d+)|doujinshi/[A-Za-z0-9_-]+-(?P<slug_work>\d+))\.html(?:[?#]|$)",
     fixture_url: "https://hitomi.la/galleries/12345.html",
-    reason: "Hitomi gallery API, hash derivation and image URL construction are intentionally not implemented or requested by this offline adapter.",
+    reason: "The public Hitomi response is an empty gallery shell that loads /galleries/<id>.js and fills metadata and image locators through JavaScript. The static response has no explicit adult age boundary, so gallery API, hash derivation, and image construction remain blocked.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

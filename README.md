@@ -10,7 +10,7 @@
 - 适配器不请求图片字节，不执行网页脚本，不使用凭据，不保存真实网页响应。
 - 下载只接受用户明确给定的 `--output` 目录，默认离线运行。网络模式只使用公开 HTTP、host allow-list 和无凭据请求。
 - 本轮未访问 Readest 或 Koofr，也没有创建 Readest/Koofr 交接。
-- 真实站点、真实章节完整性、真实图片、下载、CBZ/EPUB/PDF 生成均未验证。
+- HanimeOne 已验证一页真实下载和 CBZ 导出。2026-12-27 对六个目标站点的二次真实探测均保留 blocked 证据，未把停放页、脚本壳、403、TLS 失败或缺少年龄边界的响应当作成功。
 - `lanyeeee` 生态仓库只作为概念和接口调查参考，没有复制代码、响应结构或旧 `jmcomic-core`。
 
 ## 命令
@@ -35,11 +35,11 @@ RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-m
 | --- | --- | --- | --- |
 | `hanimeone` | `implemented` | work、edition、metadata、visible chapter、asset locator、download、export | `fixtures/hanimeone/11973.html`，公开 URL 还会读取首个章节页并可下载一页 |
 | `jmcomic` | `implemented` | work/edition ID、显式 `jmcomic-cli info` delegation boundary | 固定 argv、注入 executor、默认不执行命令 |
-| `bilibili-manga` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/bilibili-manga.json`，未实现登录、JSON、token 和章节解析 |
-| `manhuagui` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/manhuagui.json`，未实现 HTML 状态和图片清单解析 |
-| `wnacg` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/wnacg.json`，未执行或解析页面脚本 |
-| `hitomi` | `probe-only` | gallery ID 和 URL boundary | `fixtures/adapters/hitomi.json`，未实现 gallery API、hash 或图片 URL 派生 |
-| `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `fixtures/adapters/copymanga.json`，未实现 client、章节 API 或下载 |
+| `bilibili-manga` | `probe-only` | work ID 和 URL/chapter boundary | 2026-12-27 HTTP 200 静态壳要求 JavaScript，未取得章节或图片 JSON |
+| `manhuagui` | `probe-only` | work ID 和 URL/chapter boundary | 作品/章节 HTTP 200，但图片在 obfuscated eval 中，且页面禁止下载 |
+| `wnacg` | `probe-only` | work ID 和 URL/chapter boundary | 作品、阅读和 item HTML 可达，但图片 URL 在 inline `mReader.initData` 脚本中，作品没有明确成人/年龄字段 |
+| `hitomi` | `probe-only` | gallery ID 和 URL boundary | HTTP 200 空 gallery shell，依赖 `/galleries/<id>.js`，没有静态年龄边界 |
+| `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `.tv` DNS 失败，`.site` TLS 校验失败，未接受未确认的 `.net` |
 
 CLI `adapters` 输出包含每个 ID、状态、能力、官方/候选 host、fixture URL、原因和默认 FetchPolicy。registry 是唯一运行时登记来源，README 不是能力登记。
 人类可读的完整矩阵见 `docs/capability-matrix.md`。

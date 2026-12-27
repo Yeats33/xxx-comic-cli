@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:www\.)?manhuagui\.com/comic/(?P<id>[A-Za-z0-9_-]+)(?:/|[?#]|$)",
     chapter_pattern: r"^https://(?:www\.)?manhuagui\.com/comic/(?P<work>[A-Za-z0-9_-]+)/(?P<chapter>[A-Za-z0-9_-]+)\.html(?:[?#]|$)",
     fixture_url: "https://www.manhuagui.com/comic/12345/",
-    reason: "Manhuagui chapter/image fields are site-specific HTML and compressed state that are intentionally not parsed here.",
+    reason: "The public work and chapter HTML expose identity and a 61-page boundary, but image locators are inside an obfuscated eval payload. The page also prohibits downloads, so script execution or image derivation is blocked.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

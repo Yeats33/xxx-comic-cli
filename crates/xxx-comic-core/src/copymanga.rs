@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<id>[A-Za-z0-9_-]+)(?:/|[?#]|$)",
     chapter_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<work>[A-Za-z0-9_-]+)/chapter/(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://www.copymanga.tv/comic/example-work/",
-    reason: "CopyManga client, chapter and download APIs are intentionally not implemented in the site-neutral offline core.",
+    reason: "The confirmed CopyManga candidate hosts were not usable in the 2026-12-27 probe. .tv did not resolve, .site failed TLS verification, and .net was not a confirmed official host. No work, age, chapter, or image contract was accepted.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

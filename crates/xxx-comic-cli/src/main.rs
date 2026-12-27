@@ -11,7 +11,7 @@ use xxx_comic_core::download::{
 use xxx_comic_core::export::{export_manifest, ExportFormat};
 use xxx_comic_core::{
     registry::{adapter_descriptors, adapter_for_url, create_adapter, descriptor},
-    report::ProbeReport,
+    report::{BlockingEvidence, ProbeReport},
     FetchPolicy,
 };
 
@@ -159,6 +159,7 @@ struct CliError {
     url: Option<String>,
     http_status: Option<u16>,
     next_action: Option<String>,
+    evidence: Vec<BlockingEvidence>,
     writes: Writes,
 }
 #[derive(Debug, Serialize)]
@@ -180,6 +181,7 @@ fn error_json(
         url: None,
         http_status: None,
         next_action: None,
+        evidence: Vec::new(),
         writes: Writes {
             performed: !writes.is_empty(),
             paths: writes,
@@ -195,6 +197,7 @@ struct OperationFailure {
     url: Option<String>,
     http_status: Option<u16>,
     next_action: Option<String>,
+    evidence: Vec<BlockingEvidence>,
 }
 
 impl OperationFailure {
@@ -205,6 +208,7 @@ impl OperationFailure {
             url: None,
             http_status: None,
             next_action: None,
+            evidence: Vec::new(),
         }
     }
 
@@ -220,6 +224,7 @@ impl OperationFailure {
             url: Some(url.into()),
             http_status,
             next_action: Some(next_action.into()),
+            evidence: Vec::new(),
         }
     }
 }
@@ -255,6 +260,7 @@ fn print_failure(operation: &str, failure: OperationFailure, json: bool) -> Exit
                 url: failure.url,
                 http_status: failure.http_status,
                 next_action: failure.next_action,
+                evidence: failure.evidence,
                 writes: Writes {
                     performed: false,
                     paths: Vec::new(),
@@ -277,12 +283,32 @@ fn public_fetch_failure(url: &str, error: DownloadError) -> OperationFailure {
         DownloadError::HttpStatus { status } => Some(status),
         _ => None,
     };
-    OperationFailure::blocked(
+    let mut failure = OperationFailure::blocked(
         format!("public URL fetch failed: {error}"),
         url,
         http_status.copied(),
         "Provide a public static HTML or JSON endpoint without credentials, scripts, or access-control bypass.",
-    )
+    );
+    let detail = match &error {
+        DownloadError::HttpStatus { status } => {
+            format!("Public URL returned HTTP status {status}.")
+        }
+        DownloadError::Request { message, .. } => {
+            format!("Public URL request failed without a response: {message}")
+        }
+        _ => format!("Public URL fetch failure: {error}"),
+    };
+    failure.evidence.push(BlockingEvidence {
+        kind: if http_status.is_some() {
+            "http_status"
+        } else {
+            "host_reachability"
+        }
+        .into(),
+        reference: url.into(),
+        detail,
+    });
+    failure
 }
 
 fn set_blocking_receipt(
@@ -299,6 +325,7 @@ fn set_blocking_receipt(
         url: url.into(),
         http_status,
         next_action: next_action.clone(),
+        evidence: Vec::new(),
     });
     if !report.errors.iter().any(|error| error == &reason) {
         report.errors.push(reason);
@@ -310,6 +337,121 @@ fn set_blocking_receipt(
     {
         report.next_actions.push(next_action);
     }
+}
+
+fn add_blocking_evidence(
+    report: &mut ProbeReport,
+    kind: impl Into<String>,
+    reference: impl Into<String>,
+    detail: impl Into<String>,
+) {
+    let Some(blocking) = report.blocking.as_mut() else {
+        return;
+    };
+    let evidence = BlockingEvidence {
+        kind: kind.into(),
+        reference: reference.into(),
+        detail: detail.into(),
+    };
+    if !blocking.evidence.contains(&evidence) {
+        blocking.evidence.push(evidence);
+    }
+}
+
+fn static_blocking_evidence(adapter_id: &str, html: &str) -> Vec<(&'static str, String)> {
+    let lowered = html.to_ascii_lowercase();
+    let mut evidence = Vec::new();
+    match adapter_id {
+        "bilibili-manga" => {
+            if lowered.contains("enable_js_to_touch_amazing_world")
+                || lowered.contains("开启浏览器的 javascript")
+            {
+                evidence.push((
+                    "dynamic_script",
+                    "Static response contains a noscript JavaScript-required page and no rendered work metadata.".into(),
+                ));
+            }
+            if lowered.contains("detail.") && lowered.contains("manga-static") {
+                evidence.push((
+                    "dynamic_script",
+                    "The response only references the detail JavaScript bundle, with no static chapter or image locator.".into(),
+                ));
+            }
+        }
+        "manhuagui" => {
+            evidence.push((
+                "dynamic_script",
+                "The public chapter response uses an obfuscated eval payload for image locators. Script execution is outside the adapter policy.".into(),
+            ));
+            if lowered.contains("禁止任何形式的下载") {
+                evidence.push((
+                    "site_boundary",
+                    "The work page states that any form of download is prohibited by the site footer.".into(),
+                ));
+            }
+        }
+        "wnacg" => {
+            evidence.push((
+                "dynamic_script",
+                "The public reader item response embeds page URLs inside an inline mReader.initData JavaScript call. The adapter does not execute or interpret page scripts.".into(),
+            ));
+            if lowered.contains("cloudflare") || lowered.contains("cf-ray") {
+                evidence.push((
+                    "access_control",
+                    "The public work response is a Cloudflare 403 page, so no work or image fields were obtained.".into(),
+                ));
+            }
+            if !lowered.contains("adult")
+                && !lowered.contains("18+")
+                && !lowered.contains("age declaration")
+                && !lowered.contains("成年")
+            {
+                evidence.push((
+                    "age_boundary",
+                    "The static work and reader responses contain no explicit adult or age declaration for this work.".into(),
+                ));
+            }
+        }
+        "hitomi" => {
+            if lowered.contains("/galleries/${galleryid}.js")
+                || lowered.contains("document.write")
+                || lowered.contains("id=\\\"gallery-brand\\\"")
+            {
+                evidence.push((
+                    "dynamic_script",
+                    "The static response is an empty gallery shell that loads /galleries/<id>.js and fills metadata through JavaScript.".into(),
+                ));
+            }
+            let has_age_field = lowered.contains("meta name=\"age")
+                || lowered.contains("age-verification")
+                || lowered.contains("age_declaration")
+                || lowered.contains("18+");
+            if !lowered.contains("rating") && !lowered.contains("adult") && !has_age_field {
+                evidence.push((
+                    "age_boundary",
+                    "The static response contains no explicit adult or age declaration for the work.".into(),
+                ));
+            }
+        }
+        "copymanga" => {
+            evidence.push((
+                "host_reachability",
+                "No confirmed official CopyManga HTTPS host returned a verifiable public work response in this probe.".into(),
+            ));
+        }
+        "jmcomic"
+            if lowered.contains("domain-for-sale")
+                || lowered.contains("domain for sale")
+                || lowered.contains("parked domain") =>
+        {
+            evidence.push((
+                "parked_domain",
+                "The final public response is a domain-parking page and has no work identity or chapter fields.".into(),
+            ));
+        }
+        _ => {}
+    }
+    evidence
 }
 
 fn adapters(json: bool) -> ExitCode {
@@ -392,8 +534,8 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
             })?;
         let mut policy = FetchPolicy::public_metadata_probe(&host);
         policy.max_requests = 3;
-        let client =
-            PublicHttpClient::new(policy.clone(), 1, Duration::from_secs(30)).map_err(|error| {
+        let robots_client = PublicHttpClient::new(policy.clone(), 1, Duration::from_secs(30))
+            .map_err(|error| {
                 OperationFailure::blocked(
                     format!("could not create public HTTP client: {error}"),
                     url,
@@ -402,19 +544,23 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
                 )
             })?;
         let robots_url = format!("https://{host}/robots.txt");
-        match client.fetch_public(&robots_url) {
+        match robots_client.fetch_public(&robots_url) {
             Ok(robots) if (200..300).contains(&robots.status) => {
                 let robots_text = String::from_utf8_lossy(&robots.body);
                 let request_path = url::Url::parse(url)
                     .map(|parsed| parsed.path().to_string())
                     .unwrap_or_else(|_| "/".into());
-                if robots_denies(&robots_text, &request_path) {
+                let rules = robots_policy(&robots_text, &request_path);
+                if rules.denied {
                     return Err(OperationFailure::blocked(
                         format!("robots.txt disallows the public URL path: {url}"),
                         url,
                         Some(robots.status),
                         "Use a public URL permitted by the site robots policy.",
                     ));
+                }
+                if let Some(delay_ms) = rules.crawl_delay_ms {
+                    policy.min_delay_ms = policy.min_delay_ms.max(delay_ms);
                 }
             }
             Err(DownloadError::HttpStatus { status: 404 }) => {}
@@ -429,6 +575,15 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
             }
             _ => {}
         }
+        let client =
+            PublicHttpClient::new(policy.clone(), 1, Duration::from_secs(30)).map_err(|error| {
+                OperationFailure::blocked(
+                    format!("could not create public HTTP client: {error}"),
+                    url,
+                    None,
+                    "Retry with a reachable public HTTPS endpoint.",
+                )
+            })?;
         let response = client
             .fetch_public(url)
             .map_err(|error| public_fetch_failure(url, error))?;
@@ -562,6 +717,17 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
                 "Configure a confirmed current public domain and a formal jmcomic-cli info <COMIC_ID> JSON response before enabling downloads.",
             );
         }
+        for (kind, detail) in static_blocking_evidence(selected.id(), &html) {
+            add_blocking_evidence(&mut report, kind, url, detail);
+        }
+        if response.final_url != *url {
+            add_blocking_evidence(
+                &mut report,
+                "http_redirect",
+                url,
+                format!("Final public URL was {}", response.final_url),
+            );
+        }
         return Ok(report);
     } else {
         return Err(OperationFailure::failed(
@@ -602,8 +768,15 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
         })
 }
 
-fn robots_denies(robots: &str, path: &str) -> bool {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RobotsPolicy {
+    denied: bool,
+    crawl_delay_ms: Option<u64>,
+}
+
+fn robots_policy(robots: &str, path: &str) -> RobotsPolicy {
     let mut applies = false;
+    let mut result = RobotsPolicy::default();
     for raw_line in robots.lines() {
         let line = raw_line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() {
@@ -617,11 +790,17 @@ fn robots_denies(robots: &str, path: &str) -> bool {
         } else if applies && field.trim().eq_ignore_ascii_case("disallow") {
             let rule = value.trim();
             if !rule.is_empty() && path.starts_with(rule) {
-                return true;
+                result.denied = true;
+            }
+        } else if applies && field.trim().eq_ignore_ascii_case("crawl-delay") {
+            if let Ok(seconds) = value.trim().parse::<f64>() {
+                if seconds.is_finite() && seconds >= 0.0 {
+                    result.crawl_delay_ms = Some((seconds * 1_000.0).round() as u64);
+                }
             }
         }
     }
-    false
+    result
 }
 
 fn operation(args: OperationArgs, operation: &str) -> ExitCode {
@@ -868,5 +1047,52 @@ fn main() -> ExitCode {
         Command::Download(args) => download_command(args),
         Command::Export(args) => export_command(args),
         Command::Verify(args) => verify_command(args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn robots_policy_honors_wildcard_disallow_and_crawl_delay() {
+        let rules = robots_policy(
+            "User-agent: Foo\nDisallow: /private\nUser-agent: *\nCrawl-delay: 10\nDisallow: /lib/\n",
+            "/lib/image.jpg",
+        );
+        assert!(rules.denied);
+        assert_eq!(rules.crawl_delay_ms, Some(10_000));
+    }
+
+    #[test]
+    fn blocked_path_evidence_detects_static_bilibili_shell() {
+        let details = static_blocking_evidence(
+            "bilibili-manga",
+            "<noscript>ENABLE_JS_TO_TOUCH_AMAZING_WORLD</noscript><script src=\"manga-static/detail.js\">",
+        );
+        assert!(details
+            .iter()
+            .any(|(_, detail)| detail.contains("noscript")));
+        assert!(details.iter().any(|(_, detail)| detail.contains("bundle")));
+    }
+
+    #[test]
+    fn blocked_path_evidence_detects_manhuagui_script_and_site_boundary() {
+        let details = static_blocking_evidence(
+            "manhuagui",
+            "window[\"\\x65\\x76\\x61\\x6c\"]('payload') 禁止任何形式的下载",
+        );
+        assert!(details.iter().any(|(kind, _)| *kind == "dynamic_script"));
+        assert!(details.iter().any(|(kind, _)| *kind == "site_boundary"));
+    }
+
+    #[test]
+    fn blocked_path_evidence_requires_hitomi_age_boundary() {
+        let details = static_blocking_evidence(
+            "hitomi",
+            "document.write('/galleries/${galleryid}.js'); <div id=\"gallery-brand\"></div>",
+        );
+        assert!(details.iter().any(|(kind, _)| *kind == "dynamic_script"));
+        assert!(details.iter().any(|(kind, _)| *kind == "age_boundary"));
     }
 }

@@ -6,10 +6,10 @@ The runtime registry in `xxx-comic-core::registry` is authoritative. This table 
 | --- | --- | --- | --- | --- | --- | --- |
 | `hanimeone` | `implemented` | `hanimeone.me` | none | identify work, edition, chapters, assets, metadata, download, export | offline | public static HTML metadata, first chapter image locator, explicit adult rating and one-page download |
 | `jmcomic` | `blocked` | `18comic.vip`, `jmcomic.vip` | `18comic.org`, `jmcomic.org` | identify work, edition, explicit CLI delegation | offline | current public entry redirects to a domain-parking page. Formal `jmcomic-cli info <COMIC_ID>` JSON is required before downloads |
-| `bilibili-manga` | `probe-only` | `manga.bilibili.com` | `www.bilibili.com` | identify work | offline | JSON/login/token and chapter parsing are not implemented |
-| `manhuagui` | `probe-only` | `www.manhuagui.com`, `manhuagui.com` | none | identify work | offline | HTML state and image-list parsing are not implemented |
-| `wnacg` | `probe-only` | `www.wnacg.com`, `wnacg.com` | none | identify work | offline | page JavaScript is never executed or parsed |
-| `hitomi` | `probe-only` | `hitomi.la` | `ltn.hitomi.la`, `n.hitomi.la` | identify work | offline | gallery API, hash and image URL derivation are not implemented |
-| `copymanga` | `probe-only` | `www.copymanga.tv`, `copymanga.tv` | `www.copymanga.site`, `copymanga.site` | identify work | offline | client, chapter API and download parsing are not implemented |
+| `bilibili-manga` | `probe-only` | `manga.bilibili.com` | `www.bilibili.com` | identify work | offline | 2026-12-27 detail HTML is a JavaScript-required shell with no static chapter or image locators. No login, token, script execution, or API bypass is allowed |
+| `manhuagui` | `probe-only` | `www.manhuagui.com`, `manhuagui.com` | none | identify work | offline | Work/chapter HTML is reachable and exposes a 61-page boundary, but image locators are inside an obfuscated eval payload. The page also prohibits downloads |
+| `wnacg` | `probe-only` | `www.wnacg.com`, `wnacg.com` | none | identify work | offline | Work, reader, and item HTML are reachable. Image URLs are embedded in an inline `mReader.initData` script, and the work has no explicit adult/age declaration |
+| `hitomi` | `probe-only` | `hitomi.la` | `ltn.hitomi.la`, `n.hitomi.la` | identify work | offline | Static response is an empty shell loading `/galleries/<id>.js`; it contains no explicit adult age boundary and no static image locators |
+| `copymanga` | `probe-only` | `www.copymanga.tv`, `copymanga.tv` | `www.copymanga.site`, `copymanga.site` | identify work | offline | `.tv` did not resolve, `.site` failed TLS verification, and `.net` was not accepted as an official host. No public work contract was available |
 
 Every row has a stable CLI-visible ID. Run `xxx-comic-cli adapters` to inspect serialized default policies, reasons and fixture URLs directly from the registry.

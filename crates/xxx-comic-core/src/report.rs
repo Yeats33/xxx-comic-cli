@@ -35,6 +35,15 @@ pub struct BlockingReceipt {
     pub url: String,
     pub http_status: Option<u16>,
     pub next_action: String,
+    #[serde(default)]
+    pub evidence: Vec<BlockingEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockingEvidence {
+    pub kind: String,
+    pub reference: String,
+    pub detail: String,
 }
 
 impl WritesReport {

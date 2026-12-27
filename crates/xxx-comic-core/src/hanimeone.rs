@@ -402,10 +402,46 @@ fn normalize_asset_locator(value: &str) -> Option<String> {
         .expect("constant asset URL regex")
         .is_match(&candidate)
     {
-        Some(candidate)
+        Some(normalize_nhentai_thumbnail(&candidate))
     } else {
         None
     }
+}
+
+fn normalize_nhentai_thumbnail(candidate: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(candidate) else {
+        return candidate.to_string();
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("t2.nhentai.net")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return candidate.to_string();
+    }
+    let Some(capture) = Regex::new(r"^/galleries/(\d+)/(\d+)t\.(?:webp|jpg)$")
+        .expect("constant nhentai thumbnail regex")
+        .captures(url.path())
+    else {
+        return candidate.to_string();
+    };
+    let gallery_id = capture
+        .get(1)
+        .expect("gallery id capture")
+        .as_str()
+        .to_string();
+    let page_number = capture
+        .get(2)
+        .expect("page number capture")
+        .as_str()
+        .to_string();
+    url.set_host(Some("i2.nhentai.net"))
+        .expect("constant nhentai image host");
+    url.set_path(&format!("/galleries/{gallery_id}/{page_number}.jpg"));
+    url.to_string()
 }
 
 fn extract_meta(html: &str, relation: &str) -> Option<String> {
@@ -550,5 +586,31 @@ mod tests {
         assert!(HanimeOneAdapter.matches_url("https://hanimeone.me/comic/11973"));
         assert!(!HanimeOneAdapter.matches_url("https://www.hanimeone.me/comic/11973"));
         assert!(!HanimeOneAdapter.matches_url("http://hanimeone.me/comic/11973"));
+    }
+
+    #[test]
+    fn normalizes_confirmed_nhentai_thumbnail_locators() {
+        assert_eq!(
+            normalize_asset_locator("https://t2.nhentai.net/galleries/3242257/218t.webp"),
+            Some("https://i2.nhentai.net/galleries/3242257/218.jpg".into())
+        );
+        assert_eq!(
+            normalize_asset_locator("https://t2.nhentai.net/galleries/1776253/10t.jpg"),
+            Some("https://i2.nhentai.net/galleries/1776253/10.jpg".into())
+        );
+    }
+
+    #[test]
+    fn preserves_non_matching_nhentai_and_other_locators() {
+        for locator in [
+            "https://i2.nhentai.net/galleries/3242257/218.jpg",
+            "https://t1.nhentai.net/galleries/3242257/218t.webp",
+            "https://t2.nhentai.net/galleries/3242257/218.webp",
+            "https://t2.nhentai.net/galleries/3242257/218t.png",
+            "https://t2.nhentai.net/galleries/3242257/218t.webp?size=small",
+            "https://cdn.invalid/11973/2.jpg",
+        ] {
+            assert_eq!(normalize_asset_locator(locator), Some(locator.into()));
+        }
     }
 }

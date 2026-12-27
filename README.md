@@ -4,6 +4,8 @@
 
 当前首批 registry 有七个适配器。HanimeOne 提供只读 HTML fixture 探针，JMComic 通过固定 argv 委托正式 `jmcomic-cli info <COMIC_ID> --json` 和 `download <COMIC_ID> --chapter <CHAPTER_ID>`，再生成新项目的 manifest。Bilibili Manga、Manhuagui、WNACG、Hitomi 和 CopyManga 都已经有独立的站点定义、稳定 ID、host 规则、能力、默认 `FetchPolicy`、CLI 注册项、结构化 contract fixture 和 probe-only 回执。站点适配器负责 discovery，通用 core 提供受控 HTTP、图片校验、manifest、断点恢复和 CBZ/EPUB/PDF 导出。
 
+2026-12-27 的五站公开入口复核记录在 `docs/real-site-probe-2026-12-27.md`。五站均保留 blocked 证据，没有把需要凭据、脚本执行、TLS 忽略、未确认镜像或站点禁止下载的路径报告为 success。
+
 ## 安全和范围
 
 - 默认 fixture 使用离线 `FetchPolicy`。`--url` 通过站点 adapter 路由到公开 HTTPS HTML/JSON 探针，`download --network` 才会请求图片资源。
@@ -39,7 +41,7 @@ RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-m
 | `manhuagui` | `probe-only` | work ID 和 URL/chapter boundary | 作品/章节 HTTP 200，但图片在 obfuscated eval 中，且页面禁止下载 |
 | `wnacg` | `probe-only` | work ID 和 URL/chapter boundary | 作品、阅读和 item HTML 可达，但图片 URL 在 inline `mReader.initData` 脚本中，作品没有明确成人/年龄字段 |
 | `hitomi` | `probe-only` | gallery ID 和 URL boundary | HTTP 200 空 gallery shell，依赖 `/galleries/<id>.js`，没有静态年龄边界 |
-| `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `.tv` DNS 失败，`.site` TLS 校验失败，未接受未确认的 `.net` |
+| `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `.tv` DNS 失败，`.site` TLS 校验失败，copy20.com API 返回空结果或服务器升级页，未接受未确认镜像 |
 
 CLI `adapters` 输出包含每个 ID、状态、能力、官方/候选 host、fixture URL、原因和默认 FetchPolicy。registry 是唯一运行时登记来源，README 不是能力登记。
 人类可读的完整矩阵见 `docs/capability-matrix.md`。

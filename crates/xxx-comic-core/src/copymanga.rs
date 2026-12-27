@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<id>[A-Za-z0-9_-]+)(?:/|[?#]|$)",
     chapter_pattern: r"^https://(?:www\.)?copymanga\.(?:tv|site)/comic/(?P<work>[A-Za-z0-9_-]+)/chapter/(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://www.copymanga.tv/comic/example-work/",
-    reason: "The confirmed CopyManga candidate hosts were not usable in the 2026-12-27 probe. .tv did not resolve, .site failed TLS verification, and .net was not a confirmed official host. No work, age, chapter, or image contract was accepted.",
+    reason: "The confirmed CopyManga candidate hosts were not usable in the 2026-12-27 probe. .tv did not resolve, .site failed TLS verification, and the reachable copy20.com public API returned an empty search result while its home and catalog routes returned a server-upgrade page. No work, age, chapter, or image contract was accepted.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

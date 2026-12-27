@@ -492,6 +492,10 @@ fn static_blocking_evidence(adapter_id: &str, html: &str) -> Vec<(&'static str, 
                     "The response only references the detail JavaScript bundle, with no static chapter or image locator.".into(),
                 ));
             }
+            evidence.push((
+                "public_api_boundary",
+                "The public ComicDetail/GetImageIndex API contract requires a request signature or Cookie/app access_key. The adapter does not synthesize signatures or use credentials.".into(),
+            ));
         }
         "manhuagui" => {
             evidence.push((
@@ -551,7 +555,7 @@ fn static_blocking_evidence(adapter_id: &str, html: &str) -> Vec<(&'static str, 
         "copymanga" => {
             evidence.push((
                 "host_reachability",
-                "No confirmed official CopyManga HTTPS host returned a verifiable public work response in this probe.".into(),
+                "The confirmed .tv host did not resolve and .site failed TLS verification. The reachable copy20.com API returned an empty search result, while its home/catalog routes returned a server-upgrade page. No verifiable public work response was obtained.".into(),
             ));
         }
         "jmcomic"
@@ -1378,6 +1382,9 @@ mod tests {
             .iter()
             .any(|(_, detail)| detail.contains("noscript")));
         assert!(details.iter().any(|(_, detail)| detail.contains("bundle")));
+        assert!(details
+            .iter()
+            .any(|(kind, detail)| *kind == "public_api_boundary" && detail.contains("access_key")));
     }
 
     #[test]

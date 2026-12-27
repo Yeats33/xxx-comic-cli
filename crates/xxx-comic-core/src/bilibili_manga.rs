@@ -12,7 +12,7 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     work_pattern: r"^https://(?:manga\.)?bilibili\.com/detail/(?P<id>mc\d+|\d+)(?:[/?#]|$)",
     chapter_pattern: r"^https://(?:manga\.)?bilibili\.com/detail/(?P<work>mc\d+|\d+)/chapter/(?P<chapter>[A-Za-z0-9_-]+)(?:[/?#]|$)",
     fixture_url: "https://manga.bilibili.com/detail/mc12345",
-    reason: "The 2026-12-27 public detail response is a JavaScript-required HTML shell with no static chapter or image locators. No login, token, script execution, or API bypass is allowed.",
+    reason: "The 2026-12-27 public detail response is a JavaScript-required HTML shell with no static chapter or image locators. The visible ComicDetail route requires an ultra_sign request signature, while GetImageIndex is documented as requiring Cookie or app access_key. No login, token, script execution, or API bypass is allowed.",
 };
 
 #[derive(Debug, Clone, Copy, Default)]

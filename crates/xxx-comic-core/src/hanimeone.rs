@@ -51,10 +51,18 @@ impl ComicAdapter for HanimeOneAdapter {
         let title = extract_meta_property(html, "og:title")
             .or_else(|| extract_text(html, r#"<span[^>]*class="pretty"[^>]*>(.*?)</span>"#));
         let rating = extract_meta_name(html, "rating");
-        let mut metadata = Metadata::default();
-        metadata.title = title.clone();
+        let age_declaration = extract_meta_name(html, "age")
+            .or_else(|| extract_meta_name(html, "age-verification"))
+            .or_else(|| extract_meta_name(html, "age_declaration"));
+        let mut metadata = Metadata {
+            title: title.clone(),
+            ..Metadata::default()
+        };
         if let Some(value) = rating {
             metadata.fields.insert("rating".into(), value);
+        }
+        if let Some(value) = age_declaration {
+            metadata.fields.insert("age_declaration".into(), value);
         }
         if let Some(value) = extract_meta_property(html, "og:description") {
             metadata.description = Some(value);

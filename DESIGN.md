@@ -36,9 +36,11 @@
 
 当前探针不请求图片、不执行脚本、不跟随下载链接、不写入文件。成人分级只记录来源字段，不能自动授权下载。年龄边界或来源不明时，外层应返回 `blocked`。
 
-## 真实下载和导出范围
+## 下载和导出范围
 
-当前没有真实下载、页面完整性校验、图片解码、CBZ/EPUB/PDF 生成、Readest 导入或 Koofr 写入。`DownloadPlan` 和 `ExportTarget` 是未来编排类型，不表示执行能力。probe-only 站点必须先完成独立 parser、脱敏 fixture、完整性规则和授权审查，才能增加下载或导出能力。
+通用下载模块使用公开 HTTP client，支持超时、指数重试、全局限速、并发上限、取消标记、`.part` 原子落盘和已完成文件复用。每页检查 HTTP 状态、MIME、文件签名、文件大小、解码尺寸、SHA-256、页序、重复页和失败页，并写出 `manifest.json` 与 `completeness.json`。
+
+CBZ、EPUB 和 PDF 导出均从完整 manifest 开始。EPUB 写出未压缩 `mimetype`、`container.xml`、OPF、spine、nav、封面和有序图片。PDF 写出可渲染的每页文档并保留页数回执。Readest 和 Koofr 仍未访问。probe-only 站点继续返回明确的 unavailable 回执，不能伪装成完整下载能力。
 
 ## lanyeeee 参考边界
 

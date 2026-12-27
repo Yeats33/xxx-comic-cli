@@ -54,7 +54,7 @@ impl JmcomicAdapter {
             .ok_or(AdapterError::MissingField("JMComic site id"))?;
         Ok(JmcomicCommand {
             executable: self.executable.clone(),
-            args: vec!["info".into(), "--id".into(), id.into()],
+            args: vec!["info".into(), id.into()],
         })
     }
     pub fn delegate_info<E: JmcomicExecutor>(
@@ -73,9 +73,7 @@ impl JmcomicAdapter {
             report.add_stage_receipt("delegate", "jmcomic_info", ProbeStatus::Blocked, None);
             return Ok(report);
         }
-        let output = executor
-            .execute(&command)
-            .map_err(|error| AdapterError::Parse(error))?;
+        let output = executor.execute(&command).map_err(AdapterError::Parse)?;
         let status = if output.exit_code == 0 {
             ProbeStatus::Succeeded
         } else {
@@ -197,7 +195,7 @@ mod tests {
         let c = JmcomicAdapter::default()
             .command_for("https://18comic.vip/album/12345")
             .unwrap();
-        assert_eq!(c.args, vec!["info", "--id", "12345"]);
+        assert_eq!(c.args, vec!["info", "12345"]);
     }
     #[test]
     fn default_probe_has_no_side_effect() {

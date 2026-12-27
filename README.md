@@ -2,13 +2,13 @@
 
 `xxx-comic-cli` 是独立的站点无关漫画元数据 CLI。它把站点差异放入 adapter，把作品、版本、章节、页、资产、元数据、来源和请求策略放入 `xxx-comic-core`。
 
-当前首批 registry 有七个适配器。HanimeOne 提供只读 HTML fixture 探针，JMComic 保留 URL 边界和显式 `jmcomic-cli info` 委托边界。Bilibili Manga、Manhuagui、WNACG、Hitomi 和 CopyManga 都已经有独立的站点定义、稳定 ID、host 规则、能力、默认 `FetchPolicy`、CLI 注册项、结构化 contract fixture 和 probe-only 回执。五个站点只确认 URL 和作品 ID 边界，章节解析、真实 API/HTML 解析、图片定位、下载和导出仍不可用。
+当前首批 registry 有七个适配器。HanimeOne 提供只读 HTML fixture 探针，JMComic 保留 URL 边界和显式 `jmcomic-cli info <COMIC_ID>` 委托边界。Bilibili Manga、Manhuagui、WNACG、Hitomi 和 CopyManga 都已经有独立的站点定义、稳定 ID、host 规则、能力、默认 `FetchPolicy`、CLI 注册项、结构化 contract fixture 和 probe-only 回执。站点适配器负责 discovery，通用 core 提供受控 HTTP、图片校验、manifest、断点恢复和 CBZ/EPUB/PDF 导出。
 
 ## 安全和范围
 
 - 默认 fixture 使用离线 `FetchPolicy`，CLI 的 `--url` 会拒绝发起请求。
 - 适配器不请求图片字节，不执行网页脚本，不使用凭据，不保存真实网页响应。
-- 当前没有下载器、导出器或写入执行器。`DownloadPlan` 和 `ExportTarget` 只表达未来的受控交接模型。
+- 下载只接受用户明确给定的 `--output` 目录，默认离线运行。网络模式只使用公开 HTTP、host allow-list 和无凭据请求。
 - 本轮未访问 Readest 或 Koofr，也没有创建 Readest/Koofr 交接。
 - 真实站点、真实章节完整性、真实图片、下载、CBZ/EPUB/PDF 生成均未验证。
 - `lanyeeee` 生态仓库只作为概念和接口调查参考，没有复制代码、响应结构或旧 `jmcomic-core`。
@@ -19,7 +19,11 @@
 RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- --help
 RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- --version
 RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- adapters
-RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter hanimeone --fixture fixtures/hanimeone/11973.html --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- discover --adapter hanimeone --fixture fixtures/hanimeone/11973.html --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- chapters --adapter hanimeone --fixture fixtures/hanimeone/11973.html --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- download --adapter hanimeone --fixture fixtures/hanimeone/11973.html --output /tmp/xxx-download --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- export --manifest /tmp/xxx-download/manifest.json --format cbz --output /tmp/xxx.cbz --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- verify --manifest /tmp/xxx-download/manifest.json --json
 RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-manga --fixture fixtures/adapters/bilibili-manga.json --json
 ```
 

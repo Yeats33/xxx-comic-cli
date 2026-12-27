@@ -17,4 +17,6 @@ pub use hanimeone::HanimeOneAdapter;
 pub use jmcomic::JmcomicAdapter;
 pub use model::FetchPolicy;
 pub use model_extra::{AdapterCapability, AdapterStatus};
+pub mod download;
+pub mod export;
 pub mod task;

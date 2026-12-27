@@ -1,0 +1,719 @@
+//! Public HTTP downloading, image validation and reproducible manifests.
+use crate::model::{EvidenceKind, EvidenceRef, FetchPolicy, Provenance};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+
+pub const DOWNLOAD_MANIFEST_VERSION: &str = "xxx-comic.download-manifest.v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadPage {
+    pub page_id: String,
+    pub chapter_id: String,
+    pub ordinal: u32,
+    pub locator: String,
+    pub source_url: String,
+    pub media_type: Option<String>,
+    pub provenance: Provenance,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    pub edition_id: String,
+    pub source_provenance: Vec<Provenance>,
+    pub pages: Vec<DownloadPage>,
+    pub output_dir: PathBuf,
+    pub policy: FetchPolicy,
+    pub retries: usize,
+    pub max_concurrency: usize,
+    pub timeout: Duration,
+    pub resume: bool,
+    pub cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl DownloadRequest {
+    pub fn offline(
+        edition_id: impl Into<String>,
+        pages: Vec<DownloadPage>,
+        output_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            edition_id: edition_id.into(),
+            source_provenance: Vec::new(),
+            pages,
+            output_dir: output_dir.into(),
+            policy: FetchPolicy::offline(),
+            retries: 0,
+            max_concurrency: 1,
+            timeout: Duration::from_secs(30),
+            resume: true,
+            cancellation: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageValidation {
+    pub media_type: String,
+    pub signature: String,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PageReceipt {
+    pub page_id: String,
+    pub chapter_id: String,
+    pub ordinal: u32,
+    pub locator: String,
+    pub relative_path: Option<String>,
+    pub sha256: Option<String>,
+    pub bytes: u64,
+    pub attempts: u32,
+    pub validation: Option<ImageValidation>,
+    pub error: Option<String>,
+    pub provenance: Provenance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompletenessReceipt {
+    pub expected_pages: usize,
+    pub downloaded_pages: usize,
+    pub failed_pages: Vec<String>,
+    pub duplicate_pages: Vec<String>,
+    pub missing_ordinals: Vec<u32>,
+    pub ordered: bool,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadManifest {
+    pub contract_version: String,
+    pub edition_id: String,
+    pub generated_at: String,
+    pub source_provenance: Vec<Provenance>,
+    pub pages: Vec<PageReceipt>,
+    pub completeness: CompletenessReceipt,
+    pub cancelled: bool,
+    pub output_dir: String,
+}
+
+#[derive(Debug, Error)]
+pub enum DownloadError {
+    #[error("network is disabled by fetch policy")]
+    NetworkDisabled,
+    #[error("URL is outside the fetch policy allow-list: {0}")]
+    HostNotAllowed(String),
+    #[error("request failed after {attempts} attempts: {message}")]
+    Request { attempts: u32, message: String },
+    #[error("HTTP status {status}")]
+    HttpStatus { status: u16 },
+    #[error("response body exceeds policy limit")]
+    BodyTooLarge,
+    #[error("image validation failed: {0}")]
+    InvalidImage(String),
+    #[error("output path is invalid: {0}")]
+    OutputPath(String),
+    #[error("cancelled")]
+    Cancelled,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone)]
+struct FetchResponse {
+    status: u16,
+    media_type: Option<String>,
+    body: Vec<u8>,
+    attempts: u32,
+}
+
+#[derive(Clone)]
+pub struct PublicHttpClient {
+    client: reqwest::blocking::Client,
+    policy: FetchPolicy,
+    retries: usize,
+    last_request: Arc<Mutex<Option<Instant>>>,
+}
+
+impl PublicHttpClient {
+    pub fn new(
+        policy: FetchPolicy,
+        retries: usize,
+        timeout: Duration,
+    ) -> Result<Self, DownloadError> {
+        let allowed_hosts = policy.allowed_hosts.clone();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                let allowed = attempt.url().host_str().is_some_and(|host| {
+                    allowed_hosts
+                        .iter()
+                        .any(|value| host == value || host.ends_with(&format!(".{value}")))
+                });
+                if attempt.previous().len() >= 5 || !allowed {
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .user_agent("xxx-comic-cli/0.1")
+            .build()
+            .map_err(|error| DownloadError::Request {
+                attempts: 0,
+                message: error.to_string(),
+            })?;
+        Ok(Self {
+            client,
+            policy,
+            retries,
+            last_request: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    fn host_allowed(&self, url: &reqwest::Url) -> bool {
+        url.host_str().is_some_and(|host| {
+            self.policy
+                .allowed_hosts
+                .iter()
+                .any(|allowed| host == allowed || host.ends_with(&format!(".{allowed}")))
+        })
+    }
+
+    fn wait_for_rate_limit(&self) {
+        let mut last = self.last_request.lock().expect("rate limit mutex poisoned");
+        if let Some(previous) = *last {
+            let wait =
+                Duration::from_millis(self.policy.min_delay_ms).saturating_sub(previous.elapsed());
+            if !wait.is_zero() {
+                thread::sleep(wait);
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    fn fetch(&self, locator: &str) -> Result<FetchResponse, DownloadError> {
+        if locator.starts_with("file://") {
+            let path = locator.trim_start_matches("file://");
+            let body = fs::read(path)?;
+            if body.len() > self.policy.max_body_bytes {
+                return Err(DownloadError::BodyTooLarge);
+            }
+            return Ok(FetchResponse {
+                status: 200,
+                media_type: None,
+                body,
+                attempts: 1,
+            });
+        }
+        if !self.policy.network_allowed {
+            return Err(DownloadError::NetworkDisabled);
+        }
+        let url = reqwest::Url::parse(locator).map_err(|error| DownloadError::Request {
+            attempts: 0,
+            message: error.to_string(),
+        })?;
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return Err(DownloadError::Request {
+                attempts: 0,
+                message: format!("unsupported URL scheme {}", url.scheme()),
+            });
+        }
+        if !self.host_allowed(&url) {
+            return Err(DownloadError::HostNotAllowed(
+                url.host_str().unwrap_or_default().into(),
+            ));
+        }
+        let max_attempts = self.retries.saturating_add(1);
+        let mut last_error = String::new();
+        for attempt in 1..=max_attempts {
+            self.wait_for_rate_limit();
+            match self.client.get(url.clone()).send() {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    if !(200..300).contains(&status) {
+                        last_error = format!("HTTP status {status}");
+                        if attempt < max_attempts {
+                            thread::sleep(retry_delay(attempt));
+                            continue;
+                        }
+                        return Err(DownloadError::HttpStatus { status });
+                    }
+                    let media_type = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(|value| {
+                            value
+                                .split(';')
+                                .next()
+                                .unwrap_or(value)
+                                .trim()
+                                .to_ascii_lowercase()
+                        });
+                    let mut body = Vec::new();
+                    response
+                        .take((self.policy.max_body_bytes + 1) as u64)
+                        .read_to_end(&mut body)?;
+                    if body.len() > self.policy.max_body_bytes {
+                        return Err(DownloadError::BodyTooLarge);
+                    }
+                    return Ok(FetchResponse {
+                        status,
+                        media_type,
+                        body,
+                        attempts: attempt as u32,
+                    });
+                }
+                Err(error) => {
+                    last_error = error.to_string();
+                    if attempt < max_attempts {
+                        thread::sleep(retry_delay(attempt));
+                    }
+                }
+            }
+        }
+        Err(DownloadError::Request {
+            attempts: max_attempts as u32,
+            message: last_error,
+        })
+    }
+}
+
+fn retry_delay(attempt: usize) -> Duration {
+    Duration::from_millis(
+        (100_u64.saturating_mul(2_u64.saturating_pow(attempt.min(6) as u32))).min(2_000),
+    )
+}
+
+pub fn validate_image(
+    status: u16,
+    media_type: Option<&str>,
+    body: &[u8],
+    max_bytes: usize,
+) -> Result<ImageValidation, DownloadError> {
+    if !(200..300).contains(&status) {
+        return Err(DownloadError::HttpStatus { status });
+    }
+    if body.is_empty() || body.len() > max_bytes {
+        return Err(DownloadError::InvalidImage(
+            "empty or oversized body".into(),
+        ));
+    }
+    let (signature, inferred) = if body.starts_with(&[0xff, 0xd8, 0xff]) {
+        ("jpeg", "image/jpeg")
+    } else if body.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else if body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a") {
+        ("gif", "image/gif")
+    } else if body.len() >= 12 && &body[..4] == b"RIFF" && &body[8..12] == b"WEBP" {
+        ("webp", "image/webp")
+    } else {
+        return Err(DownloadError::InvalidImage("unknown file signature".into()));
+    };
+    if let Some(mime) = media_type {
+        let mime = mime
+            .split(';')
+            .next()
+            .unwrap_or(mime)
+            .trim()
+            .to_ascii_lowercase();
+        if !mime.starts_with("image/") {
+            return Err(DownloadError::InvalidImage(format!("MIME is {mime}")));
+        }
+        if mime != inferred && !(signature == "jpg" && mime == "image/jpeg") {
+            return Err(DownloadError::InvalidImage(format!(
+                "MIME {mime} does not match {inferred}"
+            )));
+        }
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(body))
+        .with_guessed_format()
+        .map_err(|error| DownloadError::InvalidImage(error.to_string()))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| DownloadError::InvalidImage(error.to_string()))?;
+    if width == 0 || height == 0 {
+        return Err(DownloadError::InvalidImage("zero dimensions".into()));
+    }
+    Ok(ImageValidation {
+        media_type: inferred.into(),
+        signature: signature.into(),
+        bytes: body.len() as u64,
+        width,
+        height,
+    })
+}
+
+pub fn sha256_hex(body: &[u8]) -> String {
+    hex::encode(Sha256::digest(body))
+}
+
+pub fn download(request: DownloadRequest) -> Result<DownloadManifest, DownloadError> {
+    if request.output_dir.as_os_str().is_empty() {
+        return Err(DownloadError::OutputPath(
+            "output directory is empty".into(),
+        ));
+    }
+    fs::create_dir_all(&request.output_dir)?;
+    let client = Arc::new(PublicHttpClient::new(
+        request.policy.clone(),
+        request.retries,
+        request.timeout,
+    )?);
+    let queue = Arc::new(Mutex::new(VecDeque::from(request.pages.clone())));
+    let results = Arc::new(Mutex::new(Vec::<PageReceipt>::new()));
+    let cancelled = request
+        .cancellation
+        .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let worker_count = request
+        .max_concurrency
+        .max(1)
+        .min(request.pages.len().max(1));
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let results = Arc::clone(&results);
+            let client = Arc::clone(&client);
+            let cancelled = Arc::clone(&cancelled);
+            let output_dir = request.output_dir.clone();
+            let resume = request.resume;
+            scope.spawn(move || loop {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let Some(page) = queue.lock().expect("download queue poisoned").pop_front() else {
+                    break;
+                };
+                let receipt = download_one(&client, &page, &output_dir, resume, &cancelled);
+                if receipt.error.as_deref() == Some("cancelled") {
+                    cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                results
+                    .lock()
+                    .expect("download results poisoned")
+                    .push(receipt);
+            });
+        }
+    });
+    let mut pages = Arc::try_unwrap(results)
+        .map_err(|_| DownloadError::OutputPath("result collection still in use".into()))?
+        .into_inner()
+        .map_err(|_| DownloadError::OutputPath("result mutex poisoned".into()))?;
+    pages.sort_by_key(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()));
+    let mut successful_hashes = BTreeMap::<String, String>::new();
+    let mut duplicate_pages = Vec::new();
+    for page in &pages {
+        if let Some(hash) = &page.sha256 {
+            if let Some(previous) = successful_hashes.insert(hash.clone(), page.page_id.clone()) {
+                duplicate_pages.push(format!("{} duplicates {}", page.page_id, previous));
+            }
+        }
+    }
+    let mut seen_keys = BTreeSet::new();
+    let mut failed_pages = Vec::new();
+    for page in &pages {
+        if page.error.is_some() {
+            failed_pages.push(page.page_id.clone());
+        } else {
+            seen_keys.insert((page.chapter_id.clone(), page.ordinal));
+        }
+    }
+    let expected_keys: BTreeSet<_> = request
+        .pages
+        .iter()
+        .map(|page| (page.chapter_id.clone(), page.ordinal))
+        .collect();
+    let missing_ordinals = expected_keys
+        .difference(&seen_keys)
+        .map(|(_, ordinal)| *ordinal)
+        .collect::<Vec<_>>();
+    let expected_order = request
+        .pages
+        .iter()
+        .map(|page| (page.chapter_id.clone(), page.ordinal))
+        .collect::<Vec<_>>();
+    let actual_order = pages
+        .iter()
+        .filter(|page| page.error.is_none())
+        .map(|page| (page.chapter_id.clone(), page.ordinal))
+        .collect::<Vec<_>>();
+    let ordered = actual_order == expected_order;
+    let downloaded_pages = pages.iter().filter(|page| page.error.is_none()).count();
+    let complete = failed_pages.is_empty()
+        && duplicate_pages.is_empty()
+        && missing_ordinals.is_empty()
+        && ordered;
+    let manifest = DownloadManifest {
+        contract_version: DOWNLOAD_MANIFEST_VERSION.into(),
+        edition_id: request.edition_id,
+        generated_at: now_string(),
+        source_provenance: request.source_provenance,
+        pages,
+        completeness: CompletenessReceipt {
+            expected_pages: request.pages.len(),
+            downloaded_pages,
+            failed_pages,
+            duplicate_pages,
+            missing_ordinals,
+            ordered,
+            complete,
+        },
+        cancelled: cancelled.load(std::sync::atomic::Ordering::Relaxed),
+        output_dir: request.output_dir.to_string_lossy().into(),
+    };
+    let manifest_path = request.output_dir.join("manifest.json");
+    fs::write(
+        manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest serializable"),
+    )?;
+    fs::write(
+        request.output_dir.join("completeness.json"),
+        serde_json::to_vec_pretty(&manifest.completeness).expect("receipt serializable"),
+    )?;
+    Ok(manifest)
+}
+
+fn download_one(
+    client: &PublicHttpClient,
+    page: &DownloadPage,
+    output_dir: &Path,
+    resume: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> PageReceipt {
+    let extension = extension_for(page.media_type.as_deref());
+    let filename = format!(
+        "page-{:05}-{}.{}",
+        page.ordinal,
+        sanitize_filename(&page.page_id),
+        extension
+    );
+    let target = output_dir.join(filename);
+    let mut base = PageReceipt {
+        page_id: page.page_id.clone(),
+        chapter_id: page.chapter_id.clone(),
+        ordinal: page.ordinal,
+        locator: page.locator.clone(),
+        relative_path: None,
+        sha256: None,
+        bytes: 0,
+        attempts: 0,
+        validation: None,
+        error: None,
+        provenance: page.provenance.clone(),
+    };
+    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        base.error = Some("cancelled".into());
+        return base;
+    }
+    if resume && target.exists() {
+        match fs::read(&target).and_then(|body| {
+            validate_image(
+                200,
+                page.media_type.as_deref(),
+                &body,
+                client.policy.max_body_bytes,
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()))
+        }) {
+            Ok(body) => {
+                base.relative_path = Some(
+                    target
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into(),
+                );
+                base.sha256 = Some(sha256_hex(&fs::read(&target).unwrap_or_default()));
+                base.bytes = body.bytes;
+                base.validation = Some(body);
+                return base;
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&target);
+            }
+        }
+    }
+    match client.fetch(&page.locator).and_then(|response| {
+        base.attempts = response.attempts;
+        let validation = validate_image(
+            response.status,
+            response
+                .media_type
+                .as_deref()
+                .or(page.media_type.as_deref()),
+            &response.body,
+            client.policy.max_body_bytes,
+        )?;
+        let hash = sha256_hex(&response.body);
+        let tmp = target.with_extension(format!("{extension}.part"));
+        fs::write(&tmp, &response.body)?;
+        fs::rename(&tmp, &target)?;
+        Ok((validation, hash, response.body.len() as u64))
+    }) {
+        Ok((validation, hash, bytes)) => {
+            base.relative_path = Some(
+                target
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+            );
+            base.sha256 = Some(hash);
+            base.bytes = bytes;
+            base.validation = Some(validation);
+        }
+        Err(error) => base.error = Some(error.to_string()),
+    }
+    base
+}
+
+fn extension_for(media_type: Option<&str>) -> &'static str {
+    match media_type
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+    {
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "jpg",
+    }
+}
+fn sanitize_filename(value: &str) -> String {
+    let value = value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>();
+    if value.is_empty() {
+        "asset".into()
+    } else {
+        value.chars().take(80).collect()
+    }
+}
+fn now_string() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "0".into())
+}
+
+pub fn pages_from_edition(edition: &crate::model::Edition) -> Vec<DownloadPage> {
+    edition
+        .chapters
+        .iter()
+        .flat_map(|chapter| {
+            chapter.pages.iter().flat_map(move |page| {
+                page.assets.iter().map(move |asset| DownloadPage {
+                    page_id: page.page_id.clone(),
+                    chapter_id: chapter.chapter_id.clone(),
+                    ordinal: page.ordinal,
+                    locator: asset.locator.clone(),
+                    source_url: page.entry_url.clone(),
+                    media_type: asset.media_type.clone(),
+                    provenance: asset.provenance.clone(),
+                })
+            })
+        })
+        .collect()
+}
+
+pub fn user_input_provenance(adapter_id: &str, source_url: &str) -> Provenance {
+    Provenance {
+        adapter_id: adapter_id.into(),
+        source_url: source_url.into(),
+        observed_at: None,
+        evidence: vec![EvidenceRef {
+            kind: EvidenceKind::UserInput,
+            reference: "cli argument".into(),
+            fields_supported: vec!["source_url".into()],
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_signature_mime_and_dimensions() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB";
+        let result = validate_image(200, Some("image/png"), png, 1000).unwrap();
+        assert_eq!((result.width, result.height), (1, 1));
+        assert!(validate_image(200, Some("text/html"), png, 1000).is_err());
+    }
+    #[test]
+    fn retry_delay_is_bounded() {
+        assert!(retry_delay(20) <= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn records_duplicate_pages_and_supports_resume() {
+        let root = std::env::temp_dir().join(format!("xxx-download-{}", now_string()));
+        let output = root.join("output");
+        fs::create_dir_all(&root).unwrap();
+        let image = root.join("image.png");
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB";
+        fs::write(&image, png).unwrap();
+        let page = |id: &str, ordinal| DownloadPage {
+            page_id: id.into(),
+            chapter_id: "chapter".into(),
+            ordinal,
+            locator: format!("file://{}", image.display()),
+            source_url: "file://fixture".into(),
+            media_type: Some("image/png".into()),
+            provenance: Provenance {
+                adapter_id: "fixture".into(),
+                source_url: "file://fixture".into(),
+                observed_at: None,
+                evidence: vec![],
+            },
+        };
+        let request =
+            DownloadRequest::offline("edition", vec![page("p1", 1), page("p2", 2)], &output);
+        let first = download(request.clone()).unwrap();
+        assert!(!first.completeness.complete);
+        assert_eq!(first.completeness.duplicate_pages.len(), 1);
+        let second = download(request).unwrap();
+        assert_eq!(
+            second.pages.iter().map(|page| page.attempts).sum::<u32>(),
+            0
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn records_missing_page_without_losing_manifest() {
+        let output = std::env::temp_dir().join(format!("xxx-download-missing-{}", now_string()));
+        let page = DownloadPage {
+            page_id: "missing".into(),
+            chapter_id: "chapter".into(),
+            ordinal: 1,
+            locator: "file:///tmp/xxx-does-not-exist.png".into(),
+            source_url: "file://fixture".into(),
+            media_type: Some("image/png".into()),
+            provenance: Provenance {
+                adapter_id: "fixture".into(),
+                source_url: "file://fixture".into(),
+                observed_at: None,
+                evidence: vec![],
+            },
+        };
+        let manifest = download(DownloadRequest::offline("edition", vec![page], &output)).unwrap();
+        assert!(!manifest.completeness.complete);
+        assert_eq!(manifest.completeness.failed_pages, vec!["missing"]);
+        let _ = fs::remove_dir_all(output);
+    }
+    #[test]
+    fn rejects_bad_signature() {
+        assert!(validate_image(200, Some("image/png"), b"not image", 100).is_err());
+    }
+}

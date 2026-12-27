@@ -199,9 +199,9 @@ impl Routing {
         } else {
             self.default
         };
+        let base = self.base.trim_end_matches('/');
         Ok(format!(
-            "https://w{shard}.gold-usergeneratedcontent.net/{}{}{hash}.webp",
-            self.base, key
+            "https://w{shard}.gold-usergeneratedcontent.net/{base}/{key}/{hash}.webp"
         ))
     }
 }
@@ -221,7 +221,7 @@ mod tests {
         let routing = Routing::parse("var o = 0; case 3243: o = 1; break; b: '123/'").unwrap();
         assert_eq!(
             routing.webp(&gallery.files[0].hash).unwrap(),
-            format!("https://w2.gold-usergeneratedcontent.net/123/3243{hash}.webp")
+            format!("https://w2.gold-usergeneratedcontent.net/123/3243/{hash}.webp")
         );
         assert!(routing
             .webp(&"0".repeat(64))

@@ -922,7 +922,6 @@ mod tests {
             .map(|duration| duration.as_nanos().to_string())
             .unwrap_or_else(|_| "0".into())
     }
-    }
 
     fn image_server(expected_requests: usize) -> (String, std::thread::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -976,11 +975,7 @@ mod tests {
             source_provenance: vec![],
             pages,
             output_dir: std::env::temp_dir()
-<<<<<<< HEAD
                 .join(format!("xxx-download-budget-{}", unique_test_suffix())),
-=======
-                .join(format!("xxx-download-budget-{}", test_temp_id())),
->>>>>>> 43c975a (preserve HanimeOne thumbnail fallback locators)
             policy,
             retries: 0,
             max_concurrency: 1,
@@ -1187,7 +1182,8 @@ mod tests {
 
     #[test]
     fn original_success_does_not_request_thumbnail_fallback() {
-        let output = std::env::temp_dir().join(format!("xxx-download-primary-{}", test_temp_id()));
+        let output =
+            std::env::temp_dir().join(format!("xxx-download-primary-{}", unique_test_suffix()));
         fs::create_dir_all(&output).unwrap();
         let requested = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested);
@@ -1217,7 +1213,8 @@ mod tests {
 
     #[test]
     fn failed_original_requests_strict_thumbnail_fallback_and_records_provenance() {
-        let output = std::env::temp_dir().join(format!("xxx-download-fallback-{}", test_temp_id()));
+        let output =
+            std::env::temp_dir().join(format!("xxx-download-fallback-{}", unique_test_suffix()));
         fs::create_dir_all(&output).unwrap();
         let requested = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested);

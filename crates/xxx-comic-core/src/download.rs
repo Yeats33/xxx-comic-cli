@@ -761,6 +761,71 @@ pub fn user_input_provenance(adapter_id: &str, source_url: &str) -> Provenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB\x60\x82";
+
+    fn image_server(expected_requests: usize) -> (String, std::thread::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut served = 0;
+            for stream in listener.incoming().take(expected_requests) {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request);
+                let mut body = ONE_PIXEL_PNG.to_vec();
+                body.push(served as u8);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+                served += 1;
+            }
+            served
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn network_request(base_url: &str, max_requests: u32, page_count: usize) -> DownloadRequest {
+        let pages = (1..=page_count)
+            .map(|ordinal| DownloadPage {
+                page_id: format!("page-{ordinal}"),
+                chapter_id: "chapter".into(),
+                ordinal: ordinal as u32,
+                locator: format!("{base_url}/{ordinal}.png"),
+                source_url: base_url.into(),
+                media_type: Some("image/png".into()),
+                provenance: Provenance {
+                    adapter_id: "test".into(),
+                    source_url: base_url.into(),
+                    observed_at: None,
+                    evidence: vec![],
+                },
+            })
+            .collect();
+        let mut policy = FetchPolicy::offline();
+        policy.network_allowed = true;
+        policy.max_requests = max_requests;
+        policy.min_delay_ms = 0;
+        policy.allowed_hosts = vec!["127.0.0.1".into()];
+        DownloadRequest {
+            edition_id: "edition".into(),
+            source_provenance: vec![],
+            pages,
+            output_dir: std::env::temp_dir().join(format!("xxx-download-budget-{}", now_string())),
+            policy,
+            retries: 0,
+            max_concurrency: 1,
+            timeout: Duration::from_secs(5),
+            resume: false,
+            cancellation: None,
+        }
+    }
+
     #[test]
     fn validates_signature_mime_and_dimensions() {
         let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB";
@@ -771,6 +836,31 @@ mod tests {
     #[test]
     fn retry_delay_is_bounded() {
         assert!(retry_delay(20) <= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn request_limit_records_failed_pages_after_budget_is_exhausted() {
+        let (base_url, server) = image_server(1);
+        let request = network_request(&base_url, 1, 2);
+        let output = request.output_dir.clone();
+        let manifest = download(request).unwrap();
+        assert_eq!(manifest.completeness.downloaded_pages, 1);
+        assert_eq!(manifest.completeness.failed_pages, vec!["page-2"]);
+        assert!(!manifest.completeness.complete);
+        assert_eq!(server.join().unwrap(), 1);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn request_budget_allows_complete_multi_page_download() {
+        let (base_url, server) = image_server(3);
+        let request = network_request(&base_url, 3, 3);
+        let output = request.output_dir.clone();
+        let manifest = download(request).unwrap();
+        assert_eq!(manifest.completeness.downloaded_pages, 3);
+        assert!(manifest.completeness.complete);
+        assert_eq!(server.join().unwrap(), 3);
+        let _ = fs::remove_dir_all(output);
     }
 
     #[test]

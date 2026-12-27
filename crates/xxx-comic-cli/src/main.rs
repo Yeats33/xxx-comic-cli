@@ -86,6 +86,9 @@ struct DownloadArgs {
     /// Limit a run to the first N discovered pages. The safe default is one.
     #[arg(long, default_value_t = 1)]
     max_pages: usize,
+    /// Limit the total HTTP requests used for page downloads.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    max_requests: Option<u32>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -955,6 +958,7 @@ fn download_command(args: DownloadArgs) -> ExitCode {
         resume: true,
         cancellation: None,
     };
+    request.policy.max_requests = download_request_budget(args.max_pages, args.max_requests);
     request.policy.allowed_hosts = request
         .pages
         .iter()
@@ -987,6 +991,11 @@ fn download_command(args: DownloadArgs) -> ExitCode {
         }
         Err(error) => print_error("download", "failed", error.to_string(), args.json),
     }
+}
+
+fn download_request_budget(max_pages: usize, explicit_max_requests: Option<u32>) -> u32 {
+    explicit_max_requests
+        .unwrap_or_else(|| max_pages.max(1).saturating_add(1).min(u32::MAX as usize) as u32)
 }
 
 fn jmcomic_download_command(args: DownloadArgs, report: ProbeReport) -> ExitCode {
@@ -1293,6 +1302,52 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_request_budget_defaults_to_selected_page_limit() {
+        assert_eq!(download_request_budget(0, None), 2);
+        assert_eq!(download_request_budget(1, None), 2);
+        assert_eq!(download_request_budget(64, None), 65);
+        assert_eq!(download_request_budget(usize::MAX, None), u32::MAX);
+    }
+
+    #[test]
+    fn explicit_download_request_budget_overrides_page_derivation() {
+        assert_eq!(download_request_budget(64, Some(2)), 2);
+    }
+
+    #[test]
+    fn download_cli_accepts_request_budget_and_rejects_zero() {
+        let cli = Cli::try_parse_from([
+            "xxx-comic-cli",
+            "download",
+            "--fixture",
+            "fixture.html",
+            "--output",
+            "out",
+            "--max-pages",
+            "64",
+            "--max-requests",
+            "65",
+        ])
+        .unwrap();
+        let Command::Download(args) = cli.command else {
+            panic!("expected download command");
+        };
+        assert_eq!(args.max_pages, 64);
+        assert_eq!(args.max_requests, Some(65));
+        assert!(Cli::try_parse_from([
+            "xxx-comic-cli",
+            "download",
+            "--fixture",
+            "fixture.html",
+            "--output",
+            "out",
+            "--max-requests",
+            "0",
+        ])
+        .is_err());
+    }
 
     #[test]
     fn robots_policy_honors_wildcard_disallow_and_crawl_delay() {

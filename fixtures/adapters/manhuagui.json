@@ -1,0 +1,16 @@
+{
+  "contract_version": "find-book.adapter.v1",
+  "fixture_kind": "adapter_contract",
+  "adapter_id": "manhuagui",
+  "source_url": "https://www.manhuagui.com/comic/12345/",
+  "work_id": "12345",
+  "chapter_entry_urls": [
+    "https://www.manhuagui.com/comic/12345/67890.html"
+  ],
+  "rejected_urls": [
+    "https://www.manhuagui.com/comic/99999/67890.html",
+    "https://evil.example/comic/12345/67890.html"
+  ],
+  "expected_status": "unavailable",
+  "expected_registration_status": "probe-only"
+}

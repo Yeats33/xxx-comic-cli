@@ -1,0 +1,16 @@
+{
+  "contract_version": "find-book.adapter.v1",
+  "fixture_kind": "adapter_contract",
+  "adapter_id": "copymanga",
+  "source_url": "https://www.copymanga.tv/comic/example-work/",
+  "work_id": "example-work",
+  "chapter_entry_urls": [
+    "https://www.copymanga.tv/comic/example-work/chapter/ch-1"
+  ],
+  "rejected_urls": [
+    "https://www.copymanga.tv/comic/other-work/chapter/ch-1",
+    "https://copymanga.example/comic/example-work/chapter/ch-1"
+  ],
+  "expected_status": "unavailable",
+  "expected_registration_status": "probe-only"
+}

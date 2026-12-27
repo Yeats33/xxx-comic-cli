@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/xxx-comic-core", "crates/xxx-comic-cli"]
+resolver = "2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

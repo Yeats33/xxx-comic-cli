@@ -1,0 +1,12 @@
+[package]
+name = "xxx-comic-core"
+version = "0.1.0"
+edition = "2021"
+description = "Site-neutral manga work, edition, chapter and asset model"
+license = "MIT"
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

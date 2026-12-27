@@ -1,0 +1,50 @@
+# xxx-comic-cli
+
+`xxx-comic-cli` 是独立的站点无关漫画元数据 CLI。它把站点差异放入 adapter，把作品、版本、章节、页、资产、元数据、来源和请求策略放入 `xxx-comic-core`。
+
+当前首批 registry 有七个适配器。HanimeOne 提供只读 HTML fixture 探针，JMComic 保留 URL 边界和显式 `jmcomic-cli info` 委托边界。Bilibili Manga、Manhuagui、WNACG、Hitomi 和 CopyManga 都已经有独立的站点定义、稳定 ID、host 规则、能力、默认 `FetchPolicy`、CLI 注册项、结构化 contract fixture 和 probe-only 回执。五个站点只确认 URL 和作品 ID 边界，章节解析、真实 API/HTML 解析、图片定位、下载和导出仍不可用。
+
+## 安全和范围
+
+- 默认 fixture 使用离线 `FetchPolicy`，CLI 的 `--url` 会拒绝发起请求。
+- 适配器不请求图片字节，不执行网页脚本，不使用凭据，不保存真实网页响应。
+- 当前没有下载器、导出器或写入执行器。`DownloadPlan` 和 `ExportTarget` 只表达未来的受控交接模型。
+- 本轮未访问 Readest 或 Koofr，也没有创建 Readest/Koofr 交接。
+- 真实站点、真实章节完整性、真实图片、下载、CBZ/EPUB/PDF 生成均未验证。
+- `lanyeeee` 生态仓库只作为概念和接口调查参考，没有复制代码、响应结构或旧 `jmcomic-core`。
+
+## 命令
+
+```text
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- --help
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- --version
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- adapters
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter hanimeone --fixture fixtures/hanimeone/11973.html --json
+RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-manga --fixture fixtures/adapters/bilibili-manga.json --json
+```
+
+`--fixture` 对现有 HanimeOne 接受脱敏 HTML，对新增站点接受结构化 adapter-contract fixture。结构化 fixture 不包含真实漫画内容。`--url` 只生成 blocked JSON 回执，URL 不会被访问。
+
+## 七站点状态
+
+| 适配器 | registry 状态 | 当前能力 | 证据和边界 |
+| --- | --- | --- | --- |
+| `hanimeone` | `implemented` | work、edition、metadata、visible chapter、asset locator | `fixtures/hanimeone/11973.html`，只读 HTML，不请求图片字节 |
+| `jmcomic` | `implemented` | work/edition ID、显式 `jmcomic-cli info` delegation boundary | 固定 argv、注入 executor、默认不执行命令 |
+| `bilibili-manga` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/bilibili-manga.json`，未实现登录、JSON、token 和章节解析 |
+| `manhuagui` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/manhuagui.json`，未实现 HTML 状态和图片清单解析 |
+| `wnacg` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/wnacg.json`，未执行或解析页面脚本 |
+| `hitomi` | `probe-only` | gallery ID 和 URL boundary | `fixtures/adapters/hitomi.json`，未实现 gallery API、hash 或图片 URL 派生 |
+| `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `fixtures/adapters/copymanga.json`，未实现 client、章节 API 或下载 |
+
+CLI `adapters` 输出包含每个 ID、状态、能力、官方/候选 host、fixture URL、原因和默认 FetchPolicy。registry 是唯一运行时登记来源，README 不是能力登记。
+
+## 契约和路由
+
+适配器报告使用 `find-book.adapter.v1`，带有 `evidence`、`stage_receipts`、`next_actions`、`provenance` 和 `writes`。`ProbeReport::legacy_v1_bridge()` 明确把 adapter 报告桥接到旧类别边界，保留 `source_contract_version`。find-book v2 到 find-xxx-manga 的路由说明见 `docs/find-xxx-manga-routing.md`，外部技能入口仍是 `/root/.orca/bots/book/skills/find-xxx-manga/SKILL.md`。
+
+## 独立仓库交接
+
+当前项目路径是 `/root/code/Yeats33/xxx-comic-cli`，由 Orca 注册为独立项目。根 `Cargo.toml` 只声明 `xxx-comic-core` 和 `xxx-comic-cli`。它不依赖旧 `jmcomic-downloader` 的 workspace、前端/UI、缓存、凭据、真实漫画或旧 `jmcomic-core`。
+
+clean-repo handoff 的可重复步骤和扫描命令见 `docs/clean-repo-handoff.md`。本项目不创建远端、不推送。导入到另一个空仓库时可使用 fresh init，或把当前 tracked tree 通过 orphan/squash 导入，之后重新运行同一组扫描和 Cargo 验收。

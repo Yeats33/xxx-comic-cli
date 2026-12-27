@@ -1,0 +1,7 @@
+/target/
+*.log
+.DS_Store
+.env*
+# Never commit live page responses, downloaded images, credentials, or caches.
+fixtures/**/response.*
+fixtures/**/cache/

@@ -1,0 +1,16 @@
+{
+  "contract_version": "find-book.adapter.v1",
+  "fixture_kind": "adapter_contract",
+  "adapter_id": "hitomi",
+  "source_url": "https://hitomi.la/galleries/12345.html",
+  "work_id": "12345",
+  "chapter_entry_urls": [
+    "https://hitomi.la/galleries/12345.html"
+  ],
+  "rejected_urls": [
+    "https://hitomi.la/galleries/99999.html",
+    "https://ltn.hitomi.la/galleries/12345.html"
+  ],
+  "expected_status": "unavailable",
+  "expected_registration_status": "probe-only"
+}

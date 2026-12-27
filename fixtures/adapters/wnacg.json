@@ -1,0 +1,16 @@
+{
+  "contract_version": "find-book.adapter.v1",
+  "fixture_kind": "adapter_contract",
+  "adapter_id": "wnacg",
+  "source_url": "https://www.wnacg.com/photos-index-aid-12345.html",
+  "work_id": "12345",
+  "chapter_entry_urls": [
+    "https://www.wnacg.com/photos-index-aid-12345-cid-67890.html"
+  ],
+  "rejected_urls": [
+    "https://www.wnacg.com/photos-index-aid-99999-cid-67890.html",
+    "http://www.wnacg.com/photos-index-aid-12345.html"
+  ],
+  "expected_status": "unavailable",
+  "expected_registration_status": "probe-only"
+}

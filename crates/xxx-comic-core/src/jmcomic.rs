@@ -156,7 +156,7 @@ impl ComicAdapter for JmcomicAdapter {
         "jmcomic"
     }
     fn matches_url(&self, url: &str) -> bool {
-        Regex::new(r"^https?://(?:www\.)?(?:18comic|jmcomic)\.[A-Za-z0-9-]+/(?:album|photo|comic)/\d+(?:[/?#]|$)").unwrap().is_match(url)
+        Regex::new(r"^https?://(?:www\.)?(?:18comic|jmcomic)\.(?:vip|org)/(?:album|photo|comic)/\d+(?:[/?#]|$)").unwrap().is_match(url)
     }
     fn capabilities(&self) -> Vec<AdapterCapability> {
         vec![
@@ -264,6 +264,8 @@ mod tests {
         for url in [
             "https://18comic.evil.example/album/12345",
             "https://evil18comic.example/album/12345",
+            "https://18comic.evil/album/12345",
+            "https://jmcomic.example/album/12345",
             "ftp://18comic.vip/album/12345",
             "https://18comic.vip/album/12345x",
         ] {

@@ -883,7 +883,7 @@ pub fn pages_from_edition(edition: &crate::model::Edition) -> Vec<DownloadPage> 
                     chapter_id: chapter.chapter_id.clone(),
                     ordinal: page.ordinal,
                     locator: asset.locator.clone(),
-                    fallback_locator: None,
+                    fallback_locator: asset.fallback_locator.clone(),
                     source_url: page.entry_url.clone(),
                     media_type: asset.media_type.clone(),
                     provenance: asset.provenance.clone(),
@@ -921,6 +921,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos().to_string())
             .unwrap_or_else(|_| "0".into())
+    }
     }
 
     fn image_server(expected_requests: usize) -> (String, std::thread::JoinHandle<usize>) {
@@ -975,7 +976,11 @@ mod tests {
             source_provenance: vec![],
             pages,
             output_dir: std::env::temp_dir()
+<<<<<<< HEAD
                 .join(format!("xxx-download-budget-{}", unique_test_suffix())),
+=======
+                .join(format!("xxx-download-budget-{}", test_temp_id())),
+>>>>>>> 43c975a (preserve HanimeOne thumbnail fallback locators)
             policy,
             retries: 0,
             max_concurrency: 1,
@@ -1182,7 +1187,7 @@ mod tests {
 
     #[test]
     fn original_success_does_not_request_thumbnail_fallback() {
-        let output = std::env::temp_dir().join(format!("xxx-download-primary-{}", now_string()));
+        let output = std::env::temp_dir().join(format!("xxx-download-primary-{}", test_temp_id()));
         fs::create_dir_all(&output).unwrap();
         let requested = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested);
@@ -1212,7 +1217,7 @@ mod tests {
 
     #[test]
     fn failed_original_requests_strict_thumbnail_fallback_and_records_provenance() {
-        let output = std::env::temp_dir().join(format!("xxx-download-fallback-{}", now_string()));
+        let output = std::env::temp_dir().join(format!("xxx-download-fallback-{}", test_temp_id()));
         fs::create_dir_all(&output).unwrap();
         let requested = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested);

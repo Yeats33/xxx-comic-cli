@@ -122,10 +122,10 @@ impl ComicAdapter for HanimeOneAdapter {
             evidence: evidence.clone(),
         };
         if let Some(chapter_no) = extract_chapter_id(source_url) {
-            let locator = extract_meta_attribute(html, "current-page-image", "src")
+            let asset_locators = extract_meta_attribute(html, "current-page-image", "src")
                 .or_else(|| extract_meta_attribute(html, "current-page-image", "data-src"))
-                .and_then(|value| normalize_asset_locator(&value));
-            let has_locator = locator.is_some();
+                .and_then(|value| normalized_asset_locators(&value));
+            let has_locator = asset_locators.is_some();
             let mut report = ProbeReport::empty(
                 self.id(),
                 if has_locator {
@@ -134,7 +134,7 @@ impl ComicAdapter for HanimeOneAdapter {
                     ProbeStatus::Partial
                 },
             );
-            let page = locator.map(|locator| Page {
+            let page = asset_locators.map(|(locator, fallback_locator)| Page {
                 page_id: format!("{work_id}:{chapter_no}:1"),
                 ordinal: 1,
                 entry_url: source_url.into(),
@@ -142,6 +142,7 @@ impl ComicAdapter for HanimeOneAdapter {
                     asset_id: format!("{work_id}:{chapter_no}:asset"),
                     kind: AssetKind::Image,
                     locator,
+                    fallback_locator,
                     media_type: Some("image/jpeg".into()),
                     provenance: provenance(),
                 }],
@@ -219,7 +220,7 @@ impl ComicAdapter for HanimeOneAdapter {
                 ));
                 continue;
             }
-            let Some(asset_url) = normalize_asset_locator(&capture[4]) else {
+            let Some((asset_url, fallback_locator)) = normalized_asset_locators(&capture[4]) else {
                 parse_errors.push(format!(
                     "ignored chapter {chapter_id} with non-HTTP(S) asset locator"
                 ));
@@ -233,6 +234,7 @@ impl ComicAdapter for HanimeOneAdapter {
                     asset_id: format!("{work_id}:{chapter_id}:asset"),
                     kind: AssetKind::Image,
                     locator: asset_url,
+                    fallback_locator,
                     media_type: Some("image/jpeg".into()),
                     provenance: provenance(),
                 }],
@@ -249,7 +251,7 @@ impl ComicAdapter for HanimeOneAdapter {
         }
         chapters.sort_by_key(|chapter| chapter.ordinal.unwrap_or(u32::MAX));
         let cover = extract_meta_property(html, "og:image").and_then(|locator| {
-            let Some(locator) = normalize_asset_locator(&locator) else {
+            let Some((locator, fallback_locator)) = normalized_asset_locators(&locator) else {
                 parse_errors.push("ignored cover with non-HTTP(S) asset locator".into());
                 return None;
             };
@@ -257,6 +259,7 @@ impl ComicAdapter for HanimeOneAdapter {
                 asset_id: format!("{work_id}:cover"),
                 kind: AssetKind::Cover,
                 locator,
+                fallback_locator,
                 media_type: Some("image/jpeg".into()),
                 provenance: provenance(),
             })
@@ -392,7 +395,7 @@ fn extract_artists(html: &str) -> Vec<String> {
     artists
 }
 
-fn normalize_asset_locator(value: &str) -> Option<String> {
+fn normalized_asset_locators(value: &str) -> Option<(String, Option<String>)> {
     let candidate = decode_html(value)
         .split(',')
         .next()?
@@ -403,7 +406,9 @@ fn normalize_asset_locator(value: &str) -> Option<String> {
         .expect("constant asset URL regex")
         .is_match(&candidate)
     {
-        Some(normalize_nhentai_thumbnail(&candidate))
+        let locator = normalize_nhentai_thumbnail(&candidate);
+        let fallback_locator = (locator != candidate).then_some(candidate);
+        Some((locator, fallback_locator))
     } else {
         None
     }
@@ -521,6 +526,82 @@ mod tests {
             edition.chapters[1].pages[0].assets[0].locator,
             "https://cdn.invalid/11973/2.jpg"
         );
+        assert_eq!(
+            edition.chapters[1].pages[0].assets[0].fallback_locator,
+            None
+        );
+    }
+
+    #[test]
+    fn preserves_matching_thumbnail_fallbacks_for_chapter_list_and_cover() {
+        let listing_html = r#"
+            <meta property="og:title" content="fixture">
+            <meta property="og:image" content="https://t2.nhentai.net/galleries/3242257/218t.webp">
+            <a href="https://hanimeone.me/comic/11973/1"><img data-src="https://t2.nhentai.net/galleries/3242257/218t.webp"></a>
+            <a href="https://hanimeone.me/comic/11973/2"><img data-src="https://t2.nhentai.net/galleries/3242257/219t.png"></a>
+        "#;
+        let report = HanimeOneAdapter
+            .probe_html(
+                "https://hanimeone.me/comic/11973",
+                listing_html,
+                &FetchPolicy::offline(),
+            )
+            .unwrap();
+        let edition = report.edition.unwrap();
+        let matching_asset = &edition.chapters[0].pages[0].assets[0];
+        assert_eq!(
+            matching_asset.locator,
+            "https://i2.nhentai.net/galleries/3242257/218.jpg"
+        );
+        assert_eq!(
+            matching_asset.fallback_locator.as_deref(),
+            Some("https://t2.nhentai.net/galleries/3242257/218t.webp")
+        );
+        let non_matching_asset = &edition.chapters[1].pages[0].assets[0];
+        assert_eq!(
+            non_matching_asset.locator,
+            "https://t2.nhentai.net/galleries/3242257/219t.png"
+        );
+        assert_eq!(non_matching_asset.fallback_locator, None);
+        let cover = edition.cover.as_ref().unwrap();
+        assert_eq!(
+            cover.locator,
+            "https://i2.nhentai.net/galleries/3242257/218.jpg"
+        );
+        assert_eq!(
+            cover.fallback_locator.as_deref(),
+            Some("https://t2.nhentai.net/galleries/3242257/218t.webp")
+        );
+
+        let pages = crate::download::pages_from_edition(&edition);
+        assert_eq!(
+            pages[0].fallback_locator.as_deref(),
+            Some("https://t2.nhentai.net/galleries/3242257/218t.webp")
+        );
+    }
+
+    #[test]
+    fn preserves_matching_thumbnail_fallback_on_chapter_page() {
+        let chapter_html = r#"
+            <meta name="rating" content="adult">
+            <img id="current-page-image" src="https://t2.nhentai.net/galleries/3242257/218t.webp">
+        "#;
+        let report = HanimeOneAdapter
+            .probe_html(
+                "https://hanimeone.me/comic/11973/1",
+                chapter_html,
+                &FetchPolicy::offline(),
+            )
+            .unwrap();
+        let asset = &report.edition.unwrap().chapters[0].pages[0].assets[0];
+        assert_eq!(
+            asset.locator,
+            "https://i2.nhentai.net/galleries/3242257/218.jpg"
+        );
+        assert_eq!(
+            asset.fallback_locator.as_deref(),
+            Some("https://t2.nhentai.net/galleries/3242257/218t.webp")
+        );
     }
 
     #[test]
@@ -592,12 +673,18 @@ mod tests {
     #[test]
     fn normalizes_confirmed_nhentai_thumbnail_locators() {
         assert_eq!(
-            normalize_asset_locator("https://t2.nhentai.net/galleries/3242257/218t.webp"),
-            Some("https://i2.nhentai.net/galleries/3242257/218.jpg".into())
+            normalized_asset_locators("https://t2.nhentai.net/galleries/3242257/218t.webp"),
+            Some((
+                "https://i2.nhentai.net/galleries/3242257/218.jpg".into(),
+                Some("https://t2.nhentai.net/galleries/3242257/218t.webp".into())
+            ))
         );
         assert_eq!(
-            normalize_asset_locator("https://t2.nhentai.net/galleries/1776253/10t.jpg"),
-            Some("https://i2.nhentai.net/galleries/1776253/10.jpg".into())
+            normalized_asset_locators("https://t2.nhentai.net/galleries/1776253/10t.jpg"),
+            Some((
+                "https://i2.nhentai.net/galleries/1776253/10.jpg".into(),
+                Some("https://t2.nhentai.net/galleries/1776253/10t.jpg".into())
+            ))
         );
     }
 
@@ -611,7 +698,10 @@ mod tests {
             "https://t2.nhentai.net/galleries/3242257/218t.webp?size=small",
             "https://cdn.invalid/11973/2.jpg",
         ] {
-            assert_eq!(normalize_asset_locator(locator), Some(locator.into()));
+            assert_eq!(
+                normalized_asset_locators(locator),
+                Some((locator.into(), None))
+            );
         }
     }
 }

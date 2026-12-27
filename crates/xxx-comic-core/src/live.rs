@@ -335,6 +335,7 @@ impl LiveSite {
                         asset_id: format!("{page_id}:image"),
                         kind: AssetKind::Image,
                         locator: clean,
+                        fallback_locator: None,
                         media_type,
                         provenance: provenance.clone(),
                     }],

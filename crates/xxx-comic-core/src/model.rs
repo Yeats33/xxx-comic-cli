@@ -46,6 +46,8 @@ pub struct Asset {
     pub asset_id: String,
     pub kind: AssetKind,
     pub locator: String,
+    #[serde(default)]
+    pub fallback_locator: Option<String>,
     pub media_type: Option<String>,
     pub provenance: Provenance,
 }

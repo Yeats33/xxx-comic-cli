@@ -56,7 +56,7 @@ fn hanimeone_descriptor() -> AdapterDescriptor {
         adapter_id: "hanimeone".into(),
         category_id: "adult_manga".into(),
         official_hosts: vec!["hanimeone.me".into()],
-        candidate_hosts: vec!["www.hanimeone.me".into()],
+        candidate_hosts: Vec::new(),
         capabilities: HanimeOneAdapter.capabilities(),
         default_fetch_policy: FetchPolicy::offline(),
         status: AdapterStatus::Implemented,
@@ -73,8 +73,8 @@ fn jmcomic_descriptor() -> AdapterDescriptor {
         candidate_hosts: vec!["18comic.org".into(), "jmcomic.org".into()],
         capabilities: JmcomicAdapter::default().capabilities(),
         default_fetch_policy: FetchPolicy::offline(),
-        status: AdapterStatus::Implemented,
-        reason: "URL-boundary probe and explicit injected jmcomic-cli info delegation".into(),
+        status: AdapterStatus::Blocked,
+        reason: "The current public JMComic entry redirects to a domain-parking page. Downloads remain blocked until a confirmed public domain and structured jmcomic-cli info response are available.".into(),
         fixture_url: "https://18comic.vip/album/12345".into(),
     }
 }

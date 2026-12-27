@@ -34,7 +34,7 @@ impl ProbeOnlyAdapter {
         Regex::new(self.definition.work_pattern)
             .ok()?
             .captures(url)
-            .and_then(|capture| capture.name("id"))
+            .and_then(|capture| capture.name("id").or_else(|| capture.name("slug_id")))
             .map(|value| value.as_str().to_string())
     }
 
@@ -46,7 +46,7 @@ impl ProbeOnlyAdapter {
         Regex::new(self.definition.chapter_pattern)
             .ok()
             .and_then(|regex| regex.captures(url))
-            .and_then(|capture| capture.name("work"))
+            .and_then(|capture| capture.name("work").or_else(|| capture.name("slug_work")))
             .map(|value| value.as_str() == work_id)
             .unwrap_or(false)
     }

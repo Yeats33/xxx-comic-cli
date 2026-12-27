@@ -4,8 +4,8 @@ The runtime registry in `xxx-comic-core::registry` is authoritative. This table 
 
 | Adapter ID | Status | Official hosts | Candidate hosts | Capabilities | Default policy | Reason / boundary |
 | --- | --- | --- | --- | --- | --- | --- |
-| `hanimeone` | `implemented` | `hanimeone.me` | `www.hanimeone.me` | identify work, edition, chapters, assets, metadata | offline | HTML fixture metadata and visible entry locator only |
-| `jmcomic` | `implemented` | `18comic.vip`, `jmcomic.vip` | `18comic.org`, `jmcomic.org` | identify work, edition, explicit CLI delegation | offline | fixed URL/ID boundary and injected `jmcomic-cli info` executor |
+| `hanimeone` | `implemented` | `hanimeone.me` | none | identify work, edition, chapters, assets, metadata, download, export | offline | public static HTML metadata, first chapter image locator, explicit adult rating and one-page download |
+| `jmcomic` | `blocked` | `18comic.vip`, `jmcomic.vip` | `18comic.org`, `jmcomic.org` | identify work, edition, explicit CLI delegation | offline | current public entry redirects to a domain-parking page. Formal `jmcomic-cli info <COMIC_ID>` JSON is required before downloads |
 | `bilibili-manga` | `probe-only` | `manga.bilibili.com` | `www.bilibili.com` | identify work | offline | JSON/login/token and chapter parsing are not implemented |
 | `manhuagui` | `probe-only` | `www.manhuagui.com`, `manhuagui.com` | none | identify work | offline | HTML state and image-list parsing are not implemented |
 | `wnacg` | `probe-only` | `www.wnacg.com`, `wnacg.com` | none | identify work | offline | page JavaScript is never executed or parsed |

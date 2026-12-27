@@ -9,8 +9,8 @@ pub const DEFINITION: SiteDefinition = SiteDefinition {
     id: "hitomi",
     official_hosts: &["hitomi.la"],
     candidate_hosts: &["ltn.hitomi.la", "n.hitomi.la"],
-    work_pattern: r"^https://(?:www\.)?hitomi\.la/galleries/(?P<id>\d+)\.html(?:[?#]|$)",
-    chapter_pattern: r"^https://(?:www\.)?hitomi\.la/galleries/(?P<work>\d+)\.html(?:[?#]|$)",
+    work_pattern: r"^https://hitomi\.la/(?:galleries/(?P<id>\d+)|doujinshi/[A-Za-z0-9_-]+-(?P<slug_id>\d+))\.html(?:[?#]|$)",
+    chapter_pattern: r"^https://hitomi\.la/(?:galleries/(?P<work>\d+)|doujinshi/[A-Za-z0-9_-]+-(?P<slug_work>\d+))\.html(?:[?#]|$)",
     fixture_url: "https://hitomi.la/galleries/12345.html",
     reason: "Hitomi gallery API, hash derivation and image URL construction are intentionally not implemented or requested by this offline adapter.",
 };

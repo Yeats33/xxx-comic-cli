@@ -29,6 +29,14 @@ pub struct WritesReport {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockingReceipt {
+    pub reason: String,
+    pub url: String,
+    pub http_status: Option<u16>,
+    pub next_action: String,
+}
+
 impl WritesReport {
     pub fn none() -> Self {
         Self {
@@ -81,6 +89,7 @@ pub struct ProbeReport {
     pub limitations: Vec<String>,
     pub errors: Vec<String>,
     pub next_actions: Vec<String>,
+    pub blocking: Option<BlockingReceipt>,
     pub writes: WritesReport,
 }
 
@@ -119,6 +128,7 @@ impl ProbeReport {
             limitations: Vec::new(),
             errors: Vec::new(),
             next_actions: Vec::new(),
+            blocking: None,
             writes,
         }
     }

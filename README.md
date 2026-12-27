@@ -6,7 +6,7 @@
 
 ## 安全和范围
 
-- 默认 fixture 使用离线 `FetchPolicy`，CLI 的 `--url` 会拒绝发起请求。
+- 默认 fixture 使用离线 `FetchPolicy`。`--url` 通过站点 adapter 路由到公开 HTTPS HTML/JSON 探针，`download --network` 才会请求图片资源。
 - 适配器不请求图片字节，不执行网页脚本，不使用凭据，不保存真实网页响应。
 - 下载只接受用户明确给定的 `--output` 目录，默认离线运行。网络模式只使用公开 HTTP、host allow-list 和无凭据请求。
 - 本轮未访问 Readest 或 Koofr，也没有创建 Readest/Koofr 交接。
@@ -27,13 +27,13 @@ RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- verify --manifest /tmp/xxx
 RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-manga --fixture fixtures/adapters/bilibili-manga.json --json
 ```
 
-`--fixture` 对现有 HanimeOne 接受脱敏 HTML，对新增站点接受结构化 adapter-contract fixture。结构化 fixture 不包含真实漫画内容。`--url` 只生成 blocked JSON 回执，URL 不会被访问。
+`--fixture` 对现有 HanimeOne 接受脱敏 HTML，对新增站点接受结构化 adapter-contract fixture。结构化 fixture 不包含真实漫画内容。`--url` 只访问 adapter 允许的公开 HTTPS 页面，不执行脚本、不读取 Cookie 或凭据。无法确认章节、图片入口、年龄边界或站点 host 时，输出带 URL、HTTP 状态和下一步能力的结构化 blocked 回执。
 
 ## 七站点状态
 
 | 适配器 | registry 状态 | 当前能力 | 证据和边界 |
 | --- | --- | --- | --- |
-| `hanimeone` | `implemented` | work、edition、metadata、visible chapter、asset locator | `fixtures/hanimeone/11973.html`，只读 HTML，不请求图片字节 |
+| `hanimeone` | `implemented` | work、edition、metadata、visible chapter、asset locator、download、export | `fixtures/hanimeone/11973.html`，公开 URL 还会读取首个章节页并可下载一页 |
 | `jmcomic` | `implemented` | work/edition ID、显式 `jmcomic-cli info` delegation boundary | 固定 argv、注入 executor、默认不执行命令 |
 | `bilibili-manga` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/bilibili-manga.json`，未实现登录、JSON、token 和章节解析 |
 | `manhuagui` | `probe-only` | work ID 和 URL/chapter boundary | `fixtures/adapters/manhuagui.json`，未实现 HTML 状态和图片清单解析 |

@@ -134,6 +134,17 @@ struct FetchResponse {
     media_type: Option<String>,
     body: Vec<u8>,
     attempts: u32,
+    final_url: String,
+}
+
+/// A public response returned to the discovery layer. The body is kept in
+/// memory and is never written by the HTTP client.
+#[derive(Debug, Clone)]
+pub struct PublicResponse {
+    pub status: u16,
+    pub media_type: Option<String>,
+    pub body: Vec<u8>,
+    pub final_url: String,
 }
 
 #[derive(Clone)]
@@ -142,6 +153,7 @@ pub struct PublicHttpClient {
     policy: FetchPolicy,
     retries: usize,
     last_request: Arc<Mutex<Option<Instant>>>,
+    request_count: Arc<Mutex<u32>>,
 }
 
 impl PublicHttpClient {
@@ -176,6 +188,7 @@ impl PublicHttpClient {
             policy,
             retries,
             last_request: Arc::new(Mutex::new(None)),
+            request_count: Arc::new(Mutex::new(0)),
         })
     }
 
@@ -212,6 +225,7 @@ impl PublicHttpClient {
                 media_type: None,
                 body,
                 attempts: 1,
+                final_url: locator.to_string(),
             });
         }
         if !self.policy.network_allowed {
@@ -235,6 +249,22 @@ impl PublicHttpClient {
         let max_attempts = self.retries.saturating_add(1);
         let mut last_error = String::new();
         for attempt in 1..=max_attempts {
+            {
+                let mut count = self
+                    .request_count
+                    .lock()
+                    .expect("request count mutex poisoned");
+                if *count >= self.policy.max_requests {
+                    return Err(DownloadError::Request {
+                        attempts: attempt.saturating_sub(1) as u32,
+                        message: format!(
+                            "request limit {} reached by fetch policy",
+                            self.policy.max_requests
+                        ),
+                    });
+                }
+                *count = count.saturating_add(1);
+            }
             self.wait_for_rate_limit();
             match self.client.get(url.clone()).send() {
                 Ok(response) => {
@@ -259,6 +289,7 @@ impl PublicHttpClient {
                                 .trim()
                                 .to_ascii_lowercase()
                         });
+                    let final_url = response.url().to_string();
                     let mut body = Vec::new();
                     response
                         .take((self.policy.max_body_bytes + 1) as u64)
@@ -271,6 +302,7 @@ impl PublicHttpClient {
                         media_type,
                         body,
                         attempts: attempt as u32,
+                        final_url,
                     });
                 }
                 Err(error) => {
@@ -284,6 +316,16 @@ impl PublicHttpClient {
         Err(DownloadError::Request {
             attempts: max_attempts as u32,
             message: last_error,
+        })
+    }
+
+    pub fn fetch_public(&self, locator: &str) -> Result<PublicResponse, DownloadError> {
+        let response = self.fetch(locator)?;
+        Ok(PublicResponse {
+            status: response.status,
+            media_type: response.media_type,
+            body: response.body,
+            final_url: response.final_url,
         })
     }
 }

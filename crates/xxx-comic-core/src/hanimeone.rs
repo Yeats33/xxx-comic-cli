@@ -26,6 +26,8 @@ impl ComicAdapter for HanimeOneAdapter {
             AdapterCapability::ListChapters,
             AdapterCapability::ListAssets,
             AdapterCapability::FetchMetadata,
+            AdapterCapability::Download,
+            AdapterCapability::Export,
         ]
     }
 
@@ -54,15 +56,34 @@ impl ComicAdapter for HanimeOneAdapter {
         let age_declaration = extract_meta_name(html, "age")
             .or_else(|| extract_meta_name(html, "age-verification"))
             .or_else(|| extract_meta_name(html, "age_declaration"));
+        let mut authors = extract_artists(html);
+        if authors.is_empty() {
+            if let Some(author) = extract_meta_name(html, "author") {
+                if !author.eq_ignore_ascii_case("hanime1") {
+                    authors.push(author);
+                }
+            }
+        }
         let mut metadata = Metadata {
             title: title.clone(),
+            authors,
             ..Metadata::default()
         };
-        if let Some(value) = rating {
-            metadata.fields.insert("rating".into(), value);
+        if let Some(ref value) = rating {
+            metadata.fields.insert("rating".into(), value.clone());
         }
         if let Some(value) = age_declaration {
             metadata.fields.insert("age_declaration".into(), value);
+        }
+        if rating
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("adult"))
+            && !metadata.fields.contains_key("age_declaration")
+        {
+            metadata.fields.insert(
+                "age_declaration".into(),
+                "explicit site rating=adult".into(),
+            );
         }
         if let Some(value) = extract_meta_property(html, "og:description") {
             metadata.description = Some(value);
@@ -99,6 +120,89 @@ impl ComicAdapter for HanimeOneAdapter {
             observed_at: None,
             evidence: evidence.clone(),
         };
+        if let Some(chapter_no) = extract_chapter_id(source_url) {
+            let locator = extract_meta_attribute(html, "current-page-image", "src")
+                .or_else(|| extract_meta_attribute(html, "current-page-image", "data-src"))
+                .and_then(|value| normalize_asset_locator(&value));
+            let has_locator = locator.is_some();
+            let mut report = ProbeReport::empty(
+                self.id(),
+                if has_locator {
+                    ProbeStatus::Succeeded
+                } else {
+                    ProbeStatus::Partial
+                },
+            );
+            let page = locator.map(|locator| Page {
+                page_id: format!("{work_id}:{chapter_no}:1"),
+                ordinal: 1,
+                entry_url: source_url.into(),
+                assets: vec![Asset {
+                    asset_id: format!("{work_id}:{chapter_no}:asset"),
+                    kind: AssetKind::Image,
+                    locator,
+                    media_type: Some("image/jpeg".into()),
+                    provenance: provenance(),
+                }],
+                provenance: provenance(),
+            });
+            let chapter = Chapter {
+                chapter_id: chapter_no.to_string(),
+                ordinal: Some(chapter_no),
+                title: title.clone(),
+                entry_url: source_url.into(),
+                pages: page.into_iter().collect(),
+                provenance: provenance(),
+            };
+            let work = Work {
+                work_id: format!("hanimeone:{work_id}"),
+                title: title.clone(),
+                metadata: metadata.clone(),
+                provenance: provenance(),
+            };
+            let edition = Edition {
+                edition_id: format!("hanimeone:{work_id}:default"),
+                work_id: work.work_id.clone(),
+                label: Some("HanimeOne chapter page".into()),
+                language: None,
+                chapters: vec![chapter],
+                cover: None,
+                metadata,
+                provenance: provenance(),
+            };
+            report.work = Some(work);
+            report.edition = Some(edition);
+            report.capabilities_used = self
+                .capabilities()
+                .into_iter()
+                .map(|cap| format!("{cap:?}"))
+                .collect();
+            report.evidence = vec![crate::report::ProbeEvidence {
+                kind: if policy.network_allowed {
+                    EvidenceKind::SourceResponse
+                } else {
+                    EvidenceKind::OfflineFixture
+                },
+                reference: if policy.network_allowed {
+                    "hanimeone-public-chapter-html".into()
+                } else {
+                    "fixtures/hanimeone/11973.html".into()
+                },
+                fields_supported: vec![
+                    "work_id".into(),
+                    "title".into(),
+                    "author".into(),
+                    "rating".into(),
+                    "asset_locator".into(),
+                ],
+            }];
+            if !has_locator {
+                report.errors.push(
+                    "Chapter page did not expose a static current-page-image locator.".into(),
+                );
+            }
+            return Ok(report);
+        }
         let chapter_re = Regex::new(r#"<a\s+href="([^"]*/comic/(\d+)/(\d+))"[^>]*>\s*<img[^>]*(?:data-srcset|data-src)="([^"]+)"[^>]*>"#).expect("constant chapter regex");
         let mut chapters = Vec::new();
         let mut seen = BTreeSet::new();
@@ -239,6 +343,14 @@ fn extract_id(url: &str) -> Option<&str> {
         .map(|m| m.as_str())
 }
 
+fn extract_chapter_id(url: &str) -> Option<u32> {
+    Regex::new(r"/comic/\d+/(\d+)(?:[/?#]|$)")
+        .ok()?
+        .captures(url)
+        .and_then(|capture| capture.get(1))
+        .and_then(|value| value.as_str().parse().ok())
+}
+
 fn is_hanime_url_for_work(url: &str, work_id: &str) -> bool {
     matches_url(url)
         && extract_id(url)
@@ -247,9 +359,36 @@ fn is_hanime_url_for_work(url: &str, work_id: &str) -> bool {
 }
 
 fn matches_url(url: &str) -> bool {
-    Regex::new(r"^https://(?:www\.)?hanimeone\.me/comic/\d+(?:/\d+)?/?(?:\?.*)?$")
+    Regex::new(r"^https://hanimeone\.me/comic/\d+(?:/\d+)?/?(?:\?.*)?(?:#.*)?$")
         .expect("constant URL regex")
         .is_match(url)
+}
+
+fn extract_meta_attribute(html: &str, id: &str, attribute: &str) -> Option<String> {
+    let pattern = format!(
+        r#"<img[^>]*id="{}"[^>]*{}="([^"]+)""#,
+        regex::escape(id),
+        regex::escape(attribute)
+    );
+    capture_first(html, &pattern).map(|value| decode_html(&value))
+}
+
+fn extract_artists(html: &str) -> Vec<String> {
+    let pattern =
+        Regex::new(r#"href="https://hanimeone\.me/artists/[^\"]+"[^>]*>\s*<div[^>]*>(.*?)</div>"#)
+            .expect("constant artist regex");
+    let mut artists = Vec::new();
+    for capture in pattern.captures_iter(html) {
+        let artist = decode_html(&strip_tags(
+            capture.get(1).map(|m| m.as_str()).unwrap_or(""),
+        ))
+        .trim()
+        .to_string();
+        if !artist.is_empty() && !artists.contains(&artist) {
+            artists.push(artist);
+        }
+    }
+    artists
 }
 
 fn normalize_asset_locator(value: &str) -> Option<String> {
@@ -383,5 +522,33 @@ mod tests {
             ProbeStatus::NotFound | ProbeStatus::Partial
         ));
         assert_eq!(report.contract_version, "find-book.adapter.v1");
+    }
+
+    #[test]
+    fn adult_rating_is_preserved_as_an_explicit_age_boundary() {
+        let report = HanimeOneAdapter
+            .probe_html(
+                "https://hanimeone.me/comic/11973",
+                r#"<meta name="rating" content="adult"><meta property="og:title" content="x"><a href="https://hanimeone.me/comic/11973/1"><img data-src="https://cdn.invalid/x.jpg"></a>"#,
+                &FetchPolicy::offline(),
+            )
+            .unwrap();
+        assert_eq!(
+            report
+                .edition
+                .unwrap()
+                .metadata
+                .fields
+                .get("age_declaration")
+                .map(String::as_str),
+            Some("explicit site rating=adult")
+        );
+    }
+
+    #[test]
+    fn only_canonical_hanime_host_is_accepted() {
+        assert!(HanimeOneAdapter.matches_url("https://hanimeone.me/comic/11973"));
+        assert!(!HanimeOneAdapter.matches_url("https://www.hanimeone.me/comic/11973"));
+        assert!(!HanimeOneAdapter.matches_url("http://hanimeone.me/comic/11973"));
     }
 }

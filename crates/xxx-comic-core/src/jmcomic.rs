@@ -166,13 +166,30 @@ impl ComicAdapter for JmcomicAdapter {
     fn probe_html(
         &self,
         source_url: &str,
-        _: &str,
+        html: &str,
         _: &FetchPolicy,
     ) -> Result<ProbeReport, AdapterError> {
         if !self.matches_url(source_url) {
             return Err(AdapterError::UnsupportedUrl(source_url.into()));
         }
-        self.base_report(source_url)
+        let mut report = self.base_report(source_url)?;
+        let lowered = html.to_ascii_lowercase();
+        if lowered.contains("domain-for-sale")
+            || lowered.contains("domain for sale")
+            || lowered.contains("domain parking")
+            || lowered.contains("parked domain")
+        {
+            report.status = ProbeStatus::Blocked;
+            report.errors.push(
+                "The current public JMComic response is a domain-parking page, not a work page."
+                    .into(),
+            );
+            report.next_actions.push(
+                "Confirm a current public domain and require structured jmcomic-cli info <COMIC_ID> JSON before enabling downloads.".into(),
+            );
+            report.add_stage_receipt("adapter", "parked_domain", ProbeStatus::Blocked, None);
+        }
+        Ok(report)
     }
 }
 fn summary(value: &str) -> String {

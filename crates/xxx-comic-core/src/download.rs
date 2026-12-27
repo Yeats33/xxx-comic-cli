@@ -529,7 +529,11 @@ pub(crate) fn download_with_headers(
         .map_err(|_| DownloadError::OutputPath("result collection still in use".into()))?
         .into_inner()
         .map_err(|_| DownloadError::OutputPath("result mutex poisoned".into()))?;
-    pages.sort_by_key(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()));
+    let mut page_order = BTreeMap::new();
+    for (index, page) in request.pages.iter().enumerate() {
+        page_order.entry(page.page_id.clone()).or_insert(index);
+    }
+    pages.sort_by_key(|page| page_order.get(&page.page_id).copied().unwrap_or(usize::MAX));
     let mut successful_hashes = BTreeMap::<String, String>::new();
     let mut duplicate_pages = Vec::new();
     for page in &pages {
@@ -557,16 +561,15 @@ pub(crate) fn download_with_headers(
         .difference(&seen_keys)
         .map(|(_, ordinal)| *ordinal)
         .collect::<Vec<_>>();
-    let mut expected_order = request
+    let expected_order = request
         .pages
         .iter()
-        .map(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()))
+        .map(|page| page.page_id.clone())
         .collect::<Vec<_>>();
-    expected_order.sort();
     let actual_order = pages
         .iter()
         .filter(|page| page.error.is_none())
-        .map(|page| (page.chapter_id.clone(), page.ordinal, page.page_id.clone()))
+        .map(|page| page.page_id.clone())
         .collect::<Vec<_>>();
     let ordered = actual_order == expected_order;
     let downloaded_pages = pages.iter().filter(|page| page.error.is_none()).count();
@@ -928,19 +931,26 @@ mod tests {
         let output = root.join("output");
         fs::create_dir_all(&root).unwrap();
         let mut pages = Vec::new();
-        for ordinal in (1..=8).rev() {
-            let image_path = root.join(format!("image-{ordinal}.png"));
-            let image =
-                image::ImageBuffer::from_pixel(ordinal, 1, image::Rgb([ordinal as u8, 0, 0]));
+        for (page_id, chapter_id, image_width) in [
+            ("1", "chapter-1", 1),
+            ("2", "chapter-2", 2),
+            ("10", "chapter-10", 10),
+        ] {
+            let image_path = root.join(format!("image-{page_id}.png"));
+            let image = image::ImageBuffer::from_pixel(
+                image_width,
+                1,
+                image::Rgb([image_width as u8, 0, 0]),
+            );
             let mut bytes = std::io::Cursor::new(Vec::new());
             image::DynamicImage::ImageRgb8(image)
                 .write_to(&mut bytes, image::ImageFormat::Png)
                 .unwrap();
             fs::write(&image_path, bytes.into_inner()).unwrap();
             pages.push(DownloadPage {
-                page_id: format!("page-{ordinal}"),
-                chapter_id: "chapter".into(),
-                ordinal,
+                page_id: page_id.into(),
+                chapter_id: chapter_id.into(),
+                ordinal: 1,
                 locator: format!("file://{}", image_path.display()),
                 source_url: "file://fixture".into(),
                 media_type: Some("image/png".into()),
@@ -961,9 +971,9 @@ mod tests {
             manifest
                 .pages
                 .iter()
-                .map(|page| page.ordinal)
+                .map(|page| page.page_id.as_str())
                 .collect::<Vec<_>>(),
-            (1..=8).collect::<Vec<_>>()
+            vec!["1", "2", "10"]
         );
         assert!(manifest.completeness.ordered);
         assert!(manifest.completeness.complete);

@@ -2,6 +2,8 @@
 
 The live checks ran on December 27, 2026. All artifacts and per-site JSON reports were written under `/tmp/xxx-comic-*`. No artifact, image, archive, cache, or credential was added to the repository.
 
+The upstream public-flow evidence and the follow-up Manhuagui timeout check are documented in [`upstream-public-flow-2026-12-27.md`](upstream-public-flow-2026-12-27.md).
+
 ## Upstream implementation comparison
 
 - Bilibili Manga uses `ComicDetail`, `GetImageIndex`, and `ImageToken` Twirp calls with browser-style headers. Protected `cpx` media is rejected, and API authorization uses explicit `XXX_COMIC_BILIBILI_COOKIE`.

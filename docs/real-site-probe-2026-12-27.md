@@ -4,6 +4,41 @@ The live checks ran on December 27, 2026. All artifacts and per-site JSON report
 
 The upstream public-flow evidence and the follow-up Manhuagui timeout check are documented in [`upstream-public-flow-2026-12-27.md`](upstream-public-flow-2026-12-27.md).
 
+## Three-site recheck
+
+The three requested adapters were rechecked from the current `main` commit with
+Rust toolchain `1.99.1`. The explicit credential variables were absent from the
+task environment. No browser storage, credential file, token guess, login flow,
+CAPTCHA bypass, response fabrication, image, archive, or cache was used.
+
+The per-site command used the public test works below and limited the download
+attempt to two pages.
+
+```bash
+python3 scripts/live-check.py /tmp/xxx-comic-current-target/debug/xxx-comic-cli bilibili-manga https://manga.bilibili.com/detail/mc12345 --pages 2
+python3 scripts/live-check.py /tmp/xxx-comic-current-target/debug/xxx-comic-cli copymanga https://www.copymanga.tv/comic/haizeiwang --pages 2
+python3 scripts/live-check.py /tmp/xxx-comic-current-target/debug/xxx-comic-cli manhuagui https://www.manhuagui.com/comic/12345/ --pages 2
+```
+
+Each command ran discovery, info, chapters, and download. Verify and the three
+archive exporters were recorded as skipped when a valid manifest was unavailable.
+The exact stage JSON and a concise field-level summary are retained in `/tmp`.
+
+| Site | Selected work | Result | Summary |
+| --- | --- | --- | --- |
+| Bilibili Manga | `mc12345` | blocked | `ComicDetail` returned business code 99 and requested a complete `XXX_COMIC_BILIBILI_COOKIE`. No work, chapter, image, failed-page, hash, or manifest data was produced. |
+| CopyManga | `haizeiwang` | blocked at download | Public `comic2` and paginated chapter discovery succeeded for `海贼王`, work `copymanga:haizeiwang`, with 407 chapters. `chapter2` was blocked because `XXX_COMIC_COPYMANGA_TOKEN` was absent. |
+| Manhuagui | `12345` | blocked by current network | The public work request timed out after four adapter attempts. No work, chapter, image, failed-page, hash, or manifest data was produced. |
+
+The exact reports and summaries are
+
+- `/tmp/xxx-comic-bilibili-manga-2h0lbwla/report.json`
+- `/tmp/xxx-comic-bilibili-manga-2h0lbwla/summary.json`
+- `/tmp/xxx-comic-copymanga-xpystmav/report.json`
+- `/tmp/xxx-comic-copymanga-xpystmav/summary.json`
+- `/tmp/xxx-comic-manhuagui-yiljd11t/report.json`
+- `/tmp/xxx-comic-manhuagui-yiljd11t/summary.json`
+
 ## Upstream implementation comparison
 
 - Bilibili Manga uses `ComicDetail`, `GetImageIndex`, and `ImageToken` Twirp calls with browser-style headers. Protected `cpx` media is rejected, and API authorization uses explicit `XXX_COMIC_BILIBILI_COOKIE`.

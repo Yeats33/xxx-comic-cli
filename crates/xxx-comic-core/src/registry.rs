@@ -43,9 +43,9 @@ fn descriptor_for_site(definition: SiteDefinition) -> AdapterDescriptor {
             .iter()
             .map(|value| (*value).into())
             .collect(),
-        capabilities: vec![AdapterCapability::IdentifyWork],
+        capabilities: crate::live::capabilities(),
         default_fetch_policy: FetchPolicy::offline(),
-        status: AdapterStatus::ProbeOnly,
+        status: AdapterStatus::Implemented,
         reason: definition.reason.into(),
         fixture_url: definition.fixture_url.into(),
     }
@@ -94,23 +94,23 @@ const REGISTRY: &[RegistryEntry] = &[
     },
     RegistryEntry {
         descriptor: || site_descriptor(BILIBILI_DEFINITION),
-        adapter: || Box::new(BilibiliMangaAdapter.adapter()),
+        adapter: || Box::new(BilibiliMangaAdapter),
     },
     RegistryEntry {
         descriptor: || site_descriptor(MANHUAGUI_DEFINITION),
-        adapter: || Box::new(ManhuaguiAdapter.adapter()),
+        adapter: || Box::new(ManhuaguiAdapter),
     },
     RegistryEntry {
         descriptor: || site_descriptor(WNACG_DEFINITION),
-        adapter: || Box::new(WnacgAdapter.adapter()),
+        adapter: || Box::new(WnacgAdapter),
     },
     RegistryEntry {
         descriptor: || site_descriptor(HITOMI_DEFINITION),
-        adapter: || Box::new(HitomiAdapter.adapter()),
+        adapter: || Box::new(HitomiAdapter),
     },
     RegistryEntry {
         descriptor: || site_descriptor(COPYMANGA_DEFINITION),
-        adapter: || Box::new(CopymangaAdapter.adapter()),
+        adapter: || Box::new(CopymangaAdapter),
     },
 ];
 
@@ -181,13 +181,16 @@ mod tests {
     }
 
     #[test]
-    fn probe_only_registry_entries_return_serializable_unavailable_receipts() {
+    fn live_entries_still_accept_offline_boundary_fixtures() {
         for descriptor in adapter_descriptors()
             .into_iter()
-            .filter(|item| item.status == AdapterStatus::ProbeOnly)
+            .filter(|item| probe_only_adapter(&item.adapter_id).is_some())
         {
             let adapter = create_adapter(&descriptor.adapter_id).unwrap();
             assert!(adapter.matches_url(&descriptor.fixture_url));
+            assert!(adapter.live_site().is_some());
+            assert_eq!(descriptor.status, AdapterStatus::Implemented);
+            assert_eq!(descriptor.capabilities, adapter.capabilities());
             let report = adapter
                 .probe_html(&descriptor.fixture_url, "", &FetchPolicy::offline())
                 .unwrap();
@@ -227,6 +230,10 @@ mod tests {
             let adapter = probe_only_adapter(id).expect("probe-only adapter is registered");
             assert_eq!(fixture["contract_version"], "find-book.adapter.v1");
             assert_eq!(fixture["adapter_id"], id);
+            assert_eq!(
+                fixture["expected_registration_status"],
+                serde_json::to_value(descriptor(id).unwrap().status).unwrap()
+            );
             let source_url = fixture["source_url"].as_str().unwrap();
             let work_id = fixture["work_id"].as_str().unwrap();
             assert_eq!(

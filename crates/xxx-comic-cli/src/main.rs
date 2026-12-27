@@ -11,6 +11,7 @@ use xxx_comic_core::download::{
 use xxx_comic_core::export::{export_manifest, ExportFormat};
 use xxx_comic_core::{
     jmcomic::{CommandOutput, JmcomicAdapter, JmcomicCommand, JmcomicExecutor},
+    live::Resolution,
     registry::{adapter_descriptors, adapter_for_url, create_adapter, descriptor},
     report::{BlockingEvidence, ProbeReport},
     FetchPolicy,
@@ -40,7 +41,7 @@ enum Command {
     Info(OperationArgs),
     /// 列出章节与页资产
     Chapters(OperationArgs),
-    /// 从脱敏 HTML/结构化 fixture 下载页面并写出 manifest
+    /// 从 URL 或 fixture 下载页面并写出 manifest
     Download(DownloadArgs),
     /// 从已完成 manifest 导出 CBZ、EPUB 或 PDF
     Export(ExportArgs),
@@ -473,106 +474,6 @@ fn add_blocking_evidence(
     }
 }
 
-fn static_blocking_evidence(adapter_id: &str, html: &str) -> Vec<(&'static str, String)> {
-    let lowered = html.to_ascii_lowercase();
-    let mut evidence = Vec::new();
-    match adapter_id {
-        "bilibili-manga" => {
-            if lowered.contains("enable_js_to_touch_amazing_world")
-                || lowered.contains("开启浏览器的 javascript")
-            {
-                evidence.push((
-                    "dynamic_script",
-                    "Static response contains a noscript JavaScript-required page and no rendered work metadata.".into(),
-                ));
-            }
-            if lowered.contains("detail.") && lowered.contains("manga-static") {
-                evidence.push((
-                    "dynamic_script",
-                    "The response only references the detail JavaScript bundle, with no static chapter or image locator.".into(),
-                ));
-            }
-            evidence.push((
-                "public_api_boundary",
-                "The public ComicDetail/GetImageIndex API contract requires a request signature or Cookie/app access_key. The adapter does not synthesize signatures or use credentials.".into(),
-            ));
-        }
-        "manhuagui" => {
-            evidence.push((
-                "dynamic_script",
-                "The public chapter response uses an obfuscated eval payload for image locators. Script execution is outside the adapter policy.".into(),
-            ));
-            if lowered.contains("禁止任何形式的下载") {
-                evidence.push((
-                    "site_boundary",
-                    "The work page states that any form of download is prohibited by the site footer.".into(),
-                ));
-            }
-        }
-        "wnacg" => {
-            evidence.push((
-                "dynamic_script",
-                "The public reader item response embeds page URLs inside an inline mReader.initData JavaScript call. The adapter does not execute or interpret page scripts.".into(),
-            ));
-            if lowered.contains("cloudflare") || lowered.contains("cf-ray") {
-                evidence.push((
-                    "access_control",
-                    "The public work response is a Cloudflare 403 page, so no work or image fields were obtained.".into(),
-                ));
-            }
-            if !lowered.contains("adult")
-                && !lowered.contains("18+")
-                && !lowered.contains("age declaration")
-                && !lowered.contains("成年")
-            {
-                evidence.push((
-                    "age_boundary",
-                    "The static work and reader responses contain no explicit adult or age declaration for this work.".into(),
-                ));
-            }
-        }
-        "hitomi" => {
-            if lowered.contains("/galleries/${galleryid}.js")
-                || lowered.contains("document.write")
-                || lowered.contains("id=\\\"gallery-brand\\\"")
-            {
-                evidence.push((
-                    "dynamic_script",
-                    "The static response is an empty gallery shell that loads /galleries/<id>.js and fills metadata through JavaScript.".into(),
-                ));
-            }
-            let has_age_field = lowered.contains("meta name=\"age")
-                || lowered.contains("age-verification")
-                || lowered.contains("age_declaration")
-                || lowered.contains("18+");
-            if !lowered.contains("rating") && !lowered.contains("adult") && !has_age_field {
-                evidence.push((
-                    "age_boundary",
-                    "The static response contains no explicit adult or age declaration for the work.".into(),
-                ));
-            }
-        }
-        "copymanga" => {
-            evidence.push((
-                "host_reachability",
-                "The confirmed .tv host did not resolve and .site failed TLS verification. The reachable copy20.com API returned an empty search result, while its home/catalog routes returned a server-upgrade page. No verifiable public work response was obtained.".into(),
-            ));
-        }
-        "jmcomic"
-            if lowered.contains("domain-for-sale")
-                || lowered.contains("domain for sale")
-                || lowered.contains("parked domain") =>
-        {
-            evidence.push((
-                "parked_domain",
-                "The final public response is a domain-parking page and has no work identity or chapter fields.".into(),
-            ));
-        }
-        _ => {}
-    }
-    evidence
-}
-
 fn adapters(json: bool) -> ExitCode {
     let items = adapter_descriptors();
     if json {
@@ -600,7 +501,36 @@ fn adapters(json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, OperationFailure> {
+fn load_report(
+    args: &OperationArgs,
+    operation: &str,
+    limit: Option<usize>,
+) -> Result<Resolution, OperationFailure> {
+    if let Some(url) = &args.url {
+        let adapter = if args.adapter.id() == "auto" {
+            adapter_for_url(url).map(|(_, a)| a)
+        } else {
+            create_adapter(args.adapter.id())
+        };
+        if let Some(site) = adapter.and_then(|a| a.live_site()) {
+            return site.discover(url, operation, limit).map_err(|err| {
+                OperationFailure::blocked(err.message, err.endpoint, err.status, err.next_action)
+            });
+        }
+    }
+    let report = load_static_report(args, operation)?;
+    let pages = report
+        .edition
+        .as_ref()
+        .map(pages_from_edition)
+        .unwrap_or_default();
+    Ok(Resolution { report, pages })
+}
+
+fn load_static_report(
+    args: &OperationArgs,
+    operation: &str,
+) -> Result<ProbeReport, OperationFailure> {
     let (source_url, html, policy) = if let Some(path) = &args.fixture {
         let html = fs::read_to_string(path).map_err(|error| {
             OperationFailure::failed(format!("failed to read fixture: {error}"))
@@ -824,24 +754,6 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
             .stage_receipts
             .iter_mut()
             .for_each(|receipt| receipt.operation = operation.into());
-        if report.adapter_id == "jmcomic"
-            && report
-                .edition
-                .as_ref()
-                .is_some_and(|edition| edition.chapters.is_empty())
-        {
-            report.status = xxx_comic_core::report::ProbeStatus::Blocked;
-            set_blocking_receipt(
-                &mut report,
-                "No structured chapter/image response was available from the current public JMComic endpoint.",
-                url,
-                Some(response.status),
-                "Configure a confirmed current public domain and a formal jmcomic-cli info <COMIC_ID> JSON response before enabling downloads.",
-            );
-        }
-        for (kind, detail) in static_blocking_evidence(selected.id(), &html) {
-            add_blocking_evidence(&mut report, kind, url, detail);
-        }
         if response.final_url != *url {
             add_blocking_evidence(
                 &mut report,
@@ -926,8 +838,8 @@ fn robots_policy(robots: &str, path: &str) -> RobotsPolicy {
 }
 
 fn operation(args: OperationArgs, operation: &str) -> ExitCode {
-    match load_report(&args, operation) {
-        Ok(report) => {
+    match load_report(&args, operation, None) {
+        Ok(Resolution { report, .. }) => {
             if args.json {
                 println!(
                     "{}",
@@ -963,10 +875,19 @@ fn download_command(args: DownloadArgs) -> ExitCode {
         fixture: args.fixture.clone(),
         json: args.json,
     };
-    let report = match load_report(&operation_args, "discover") {
-        Ok(report) => report,
-        Err(failure) => return print_failure("download", failure, args.json),
-    };
+    if args.url.is_some() && !args.network {
+        return print_error(
+            "download",
+            "blocked",
+            "URL downloads require --network",
+            args.json,
+        );
+    }
+    let Resolution { report, mut pages } =
+        match load_report(&operation_args, "download", Some(args.max_pages.max(1))) {
+            Ok(report) => report,
+            Err(failure) => return print_failure("download", failure, args.json),
+        };
     let Some(edition) = report.edition.clone() else {
         return print_error(
             "download",
@@ -1009,7 +930,14 @@ fn download_command(args: DownloadArgs) -> ExitCode {
     if report.adapter_id == "jmcomic" {
         return jmcomic_download_command(args, report);
     }
-    let mut pages = pages_from_edition(&edition);
+    if pages.is_empty() {
+        return print_error(
+            "download",
+            "blocked",
+            "No image locators returned",
+            args.json,
+        );
+    }
     pages.truncate(args.max_pages.max(1));
     let mut request = DownloadRequest {
         edition_id: edition.edition_id.clone(),
@@ -1032,7 +960,11 @@ fn download_command(args: DownloadArgs) -> ExitCode {
         .iter()
         .filter_map(|page| reqwest_host(&page.locator))
         .collect();
-    match download(request) {
+    let result = match create_adapter(&report.adapter_id).and_then(|adapter| adapter.live_site()) {
+        Some(site) => site.download(request),
+        None => download(request),
+    };
+    match result {
         Ok(manifest) => {
             if args.json {
                 println!(
@@ -1373,37 +1305,15 @@ mod tests {
     }
 
     #[test]
-    fn blocked_path_evidence_detects_static_bilibili_shell() {
-        let details = static_blocking_evidence(
-            "bilibili-manga",
-            "<noscript>ENABLE_JS_TO_TOUCH_AMAZING_WORLD</noscript><script src=\"manga-static/detail.js\">",
-        );
-        assert!(details
-            .iter()
-            .any(|(_, detail)| detail.contains("noscript")));
-        assert!(details.iter().any(|(_, detail)| detail.contains("bundle")));
-        assert!(details
-            .iter()
-            .any(|(kind, detail)| *kind == "public_api_boundary" && detail.contains("access_key")));
-    }
-
-    #[test]
-    fn blocked_path_evidence_detects_manhuagui_script_and_site_boundary() {
-        let details = static_blocking_evidence(
-            "manhuagui",
-            "window[\"\\x65\\x76\\x61\\x6c\"]('payload') 禁止任何形式的下载",
-        );
-        assert!(details.iter().any(|(kind, _)| *kind == "dynamic_script"));
-        assert!(details.iter().any(|(kind, _)| *kind == "site_boundary"));
-    }
-
-    #[test]
-    fn blocked_path_evidence_requires_hitomi_age_boundary() {
-        let details = static_blocking_evidence(
-            "hitomi",
-            "document.write('/galleries/${galleryid}.js'); <div id=\"gallery-brand\"></div>",
-        );
-        assert!(details.iter().any(|(kind, _)| *kind == "dynamic_script"));
-        assert!(details.iter().any(|(kind, _)| *kind == "age_boundary"));
+    fn live_site_rejects_mismatched_url_before_fetch() {
+        let args = OperationArgs {
+            adapter: AdapterName::Wnacg,
+            url: Some("https://hitomi.la/galleries/123.html".into()),
+            fixture: None,
+            json: true,
+        };
+        let err = load_report(&args, "info", None).err().unwrap();
+        assert_eq!(err.status, "blocked");
+        assert!(err.http_status.is_none());
     }
 }

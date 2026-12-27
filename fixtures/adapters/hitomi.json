@@ -12,5 +12,5 @@
     "https://ltn.hitomi.la/galleries/12345.html"
   ],
   "expected_status": "unavailable",
-  "expected_registration_status": "probe-only"
+  "expected_registration_status": "implemented"
 }

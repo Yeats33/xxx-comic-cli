@@ -6,6 +6,10 @@ pub trait ComicAdapter: Send + Sync {
     fn id(&self) -> &'static str;
     fn matches_url(&self, url: &str) -> bool;
     fn capabilities(&self) -> Vec<AdapterCapability>;
+    /// URL mode can require several API requests, independently of offline fixtures.
+    fn live_site(&self) -> Option<&'static crate::live::LiveSite> {
+        None
+    }
     fn probe_html(
         &self,
         source_url: &str,

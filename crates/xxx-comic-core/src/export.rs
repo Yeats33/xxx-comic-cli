@@ -85,7 +85,7 @@ pub fn export_manifest(
     match format {
         ExportFormat::Cbz => write_cbz(&manifest, &pages, output_path)?,
         ExportFormat::Epub => write_epub(&manifest, &pages, output_path)?,
-        ExportFormat::Pdf => write_pdf(&manifest, &pages, output_path)?,
+        ExportFormat::Pdf => write_pdf(&pages, output_path)?,
     }
     Ok(ExportReceipt {
         contract_version: "xxx-comic.export-receipt.v1".into(),
@@ -173,14 +173,8 @@ fn write_epub(
     }
     nav.push_str("</ol></nav></body></html>");
     zip.write_all(nav.as_bytes())?;
-    let first_ext = pages
-        .first()
-        .and_then(|(_, path)| path.extension().and_then(|value| value.to_str()))
-        .unwrap_or("jpg")
-        .to_ascii_lowercase();
-    let mut manifest_items = format!(
-        "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"cover-image\" href=\"images/page-00000.{first_ext}\" media-type=\"{}\" properties=\"cover-image\"/>",
-        mime_for_extension(&first_ext)
+    let mut manifest_items = String::from(
+        r#"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
     );
     let mut spine = String::new();
     for (index, (page, path)) in pages.iter().enumerate() {
@@ -190,7 +184,12 @@ fn write_epub(
             .unwrap_or("jpg")
             .to_ascii_lowercase();
         let mime = mime_for_extension(&ext);
-        manifest_items.push_str(&format!("<item id=\"img-{index:05}\" href=\"images/page-{index:05}.{ext}\" media-type=\"{mime}\"/>", index=index, ext=ext, mime=mime));
+        let properties = if index == 0 {
+            r#" properties="cover-image""#
+        } else {
+            ""
+        };
+        manifest_items.push_str(&format!(r#"<item id="img-{index:05}" href="images/page-{index:05}.{ext}" media-type="{mime}"{properties}/>"#));
         manifest_items.push_str(&format!("<item id=\"page-{index:05}\" href=\"text/page-{index:05}.xhtml\" media-type=\"application/xhtml+xml\"/>"));
         spine.push_str(&format!("<itemref idref=\"page-{index:05}\"/>"));
         zip.start_file(format!("OEBPS/images/page-{index:05}.{ext}"), compressed)
@@ -218,33 +217,37 @@ fn write_epub(
     Ok(())
 }
 
-fn write_pdf(
-    manifest: &DownloadManifest,
-    pages: &[(PageReceipt, PathBuf)],
-    output: &Path,
-) -> Result<(), ExportError> {
-    let mut objects: Vec<Vec<u8>> = Vec::new();
-    objects.push(Vec::new()); // catalog
-    objects.push(Vec::new()); // pages
-    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
-    let mut page_ids = Vec::new();
-    for (index, _) in pages.iter().enumerate() {
-        let content = format!(
-            "BT /F1 14 Tf 50 770 Td ({} - page {}) Tj ET",
-            pdf_escape(&title(manifest)),
-            index + 1
-        );
+fn write_pdf(pages: &[(PageReceipt, PathBuf)], output: &Path) -> Result<(), ExportError> {
+    let mut objects: Vec<Vec<u8>> = vec![vec![], vec![]];
+    let mut page_ids = vec![];
+    for (_, path) in pages {
+        // Embed an RGB image on every PDF page, including WebP sources.
+        let rgb = image::ImageReader::open(path)?
+            .with_guessed_format()?
+            .decode()
+            .map_err(|e| ExportError::InvalidManifest(e.to_string()))?
+            .into_rgb8();
+        let (width, height) = rgb.dimensions();
+        let mut jpeg = vec![];
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92)
+            .encode_image(&rgb)
+            .map_err(|e| ExportError::Archive(e.to_string()))?;
+        let image_id = objects.len() + 1;
+        let mut image=format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",jpeg.len()).into_bytes();
+        image.extend_from_slice(&jpeg);
+        image.extend_from_slice(b"\nendstream");
+        objects.push(image);
+        let content = format!("q {width} 0 0 {height} 0 0 cm /PageImage Do Q");
         let content_id = objects.len() + 1;
         objects.push(
             format!(
-                "<< /Length {} >>\nstream\n{}\nendstream",
-                content.len(),
-                content
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
             )
             .into_bytes(),
         );
         let page_id = objects.len() + 1;
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", content_id).into_bytes());
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /PageImage {image_id} 0 R >> >> /Contents {content_id} 0 R >>").into_bytes());
         page_ids.push(page_id);
     }
     objects[1] = format!(
@@ -303,9 +306,6 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-fn pdf_escape(value: &str) -> String {
-    value.replace('(', "\\(").replace(')', "\\)")
-}
 fn mime_for_extension(ext: &str) -> &'static str {
     match ext {
         "png" => "image/png",
@@ -323,6 +323,33 @@ mod tests {
     fn parses_formats() {
         assert_eq!("cbz".parse::<ExportFormat>().unwrap(), ExportFormat::Cbz);
         assert!("zip".parse::<ExportFormat>().is_err());
+    }
+    #[test]
+    fn pdf_contains_the_downloaded_image() {
+        let root = std::env::temp_dir().join(format!("xxx-pdf-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("source.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let provenance = crate::download::user_input_provenance("test", "file://fixture");
+        let page = PageReceipt {
+            page_id: "one".into(),
+            chapter_id: "a".into(),
+            ordinal: 1,
+            locator: String::new(),
+            relative_path: Some("source.png".into()),
+            sha256: None,
+            bytes: 0,
+            attempts: 1,
+            validation: None,
+            error: None,
+            provenance,
+        };
+        let output = root.join("sample.pdf");
+        write_pdf(&[(page, path)], &output).unwrap();
+        let bytes = fs::read(&output).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("/Subtype /Image /Width 8 /Height 4"));
+        assert!(bytes.windows(3).any(|w| w == [0xff, 0xd8, 0xff]));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn rejects_incomplete_manifest() {

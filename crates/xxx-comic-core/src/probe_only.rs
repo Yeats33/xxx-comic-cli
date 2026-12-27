@@ -125,17 +125,17 @@ impl ProbeOnlyAdapter {
             reference: evidence_ref,
             fields_supported: vec!["work_id".into(), "url_boundary".into()],
         });
-        report.limitations.push(
-            "Probe-only registration. HTML/API parsing, chapter enumeration, asset locators, downloads and exports are not implemented.".into(),
-        );
+        report
+            .limitations
+            .push("This offline URL contract has no response data to parse.".into());
         report.limitations.push(
             "No image bytes were requested, no script was executed, and no credentials were used."
                 .into(),
         );
         report.errors.push(self.definition.reason.into());
-        report.next_actions.push(
-            "Keep this route unavailable until a separately reviewed, site-specific parser and fixture are added.".into(),
-        );
+        report
+            .next_actions
+            .push("Use --url for live discovery.".into());
         report.add_stage_receipt(
             "adapter",
             "probe_only_boundary",

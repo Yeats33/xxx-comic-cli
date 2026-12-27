@@ -19,4 +19,5 @@ pub use model::FetchPolicy;
 pub use model_extra::{AdapterCapability, AdapterStatus};
 pub mod download;
 pub mod export;
+pub mod live;
 pub mod task;

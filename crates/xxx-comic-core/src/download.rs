@@ -1,5 +1,6 @@
 //! Public HTTP downloading, image validation and reproducible manifests.
 use crate::model::{EvidenceKind, EvidenceRef, FetchPolicy, Provenance};
+use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -162,6 +163,16 @@ impl PublicHttpClient {
         retries: usize,
         timeout: Duration,
     ) -> Result<Self, DownloadError> {
+        Self::configured(policy, retries, timeout, HeaderMap::new(), true)
+    }
+
+    pub(crate) fn configured(
+        policy: FetchPolicy,
+        retries: usize,
+        timeout: Duration,
+        headers: HeaderMap,
+        redirects: bool,
+    ) -> Result<Self, DownloadError> {
         let allowed_hosts = policy.allowed_hosts.clone();
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
@@ -171,13 +182,22 @@ impl PublicHttpClient {
                         .iter()
                         .any(|value| host == value || host.ends_with(&format!(".{value}")))
                 });
-                if attempt.previous().len() >= 5 || !allowed {
+                if !redirects
+                    || attempt.previous().len() >= 5
+                    || !allowed
+                    || (attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|url| url.scheme() == "https")
+                        && attempt.url().scheme() != "https")
+                {
                     attempt.stop()
                 } else {
                     attempt.follow()
                 }
             }))
             .user_agent("xxx-comic-cli/0.1")
+            .default_headers(headers)
             .build()
             .map_err(|error| DownloadError::Request {
                 attempts: 0,
@@ -214,6 +234,44 @@ impl PublicHttpClient {
     }
 
     fn fetch(&self, locator: &str) -> Result<FetchResponse, DownloadError> {
+        self.fetch_with(locator, &HeaderMap::new(), None)
+    }
+
+    pub(crate) fn api_text(
+        &self,
+        locator: &str,
+        headers: &HeaderMap,
+        json: Option<&str>,
+    ) -> Result<(u16, String), DownloadError> {
+        let permitted = reqwest::Url::parse(locator).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && u.host_str()
+                    .is_some_and(|h| self.policy.allowed_hosts.iter().any(|item| item == h))
+        });
+        if !permitted
+            || (!self.policy.credentials_allowed
+                && (headers.contains_key("cookie") || headers.contains_key("authorization")))
+        {
+            return Err(DownloadError::HostNotAllowed(
+                "API request denied by policy".into(),
+            ));
+        }
+        let response = self.fetch_with(locator, headers, json)?;
+        Ok((
+            response.status,
+            String::from_utf8_lossy(&response.body).into_owned(),
+        ))
+    }
+
+    fn fetch_with(
+        &self,
+        locator: &str,
+        headers: &HeaderMap,
+        json: Option<&str>,
+    ) -> Result<FetchResponse, DownloadError> {
         if locator.starts_with("file://") {
             let path = locator.trim_start_matches("file://");
             let body = fs::read(path)?;
@@ -266,12 +324,17 @@ impl PublicHttpClient {
                 *count = count.saturating_add(1);
             }
             self.wait_for_rate_limit();
-            match self.client.get(url.clone()).send() {
+            let request = match json {
+                Some(body) => self.client.post(url.clone()).body(body.to_owned()),
+                None => self.client.get(url.clone()),
+            };
+            match request.headers(headers.clone()).send() {
                 Ok(response) => {
                     let status = response.status().as_u16();
                     if !(200..300).contains(&status) {
                         last_error = format!("HTTP status {status}");
-                        if attempt < max_attempts {
+                        if attempt < max_attempts && (status >= 500 || matches!(status, 408 | 429))
+                        {
                             thread::sleep(retry_delay(attempt));
                             continue;
                         }
@@ -306,7 +369,11 @@ impl PublicHttpClient {
                     });
                 }
                 Err(error) => {
-                    last_error = error.to_string();
+                    last_error = if error.is_timeout() {
+                        "request timed out".to_string()
+                    } else {
+                        error.without_url().to_string()
+                    };
                     if attempt < max_attempts {
                         thread::sleep(retry_delay(attempt));
                     }
@@ -400,16 +467,28 @@ pub fn sha256_hex(body: &[u8]) -> String {
 }
 
 pub fn download(request: DownloadRequest) -> Result<DownloadManifest, DownloadError> {
+    download_with_headers(request, HeaderMap::new())
+}
+
+pub(crate) fn download_with_headers(
+    request: DownloadRequest,
+    headers: HeaderMap,
+) -> Result<DownloadManifest, DownloadError> {
+    if request.pages.is_empty() {
+        return Err(DownloadError::InvalidImage("no pages selected".into()));
+    }
     if request.output_dir.as_os_str().is_empty() {
         return Err(DownloadError::OutputPath(
             "output directory is empty".into(),
         ));
     }
     fs::create_dir_all(&request.output_dir)?;
-    let client = Arc::new(PublicHttpClient::new(
+    let client = Arc::new(PublicHttpClient::configured(
         request.policy.clone(),
         request.retries,
         request.timeout,
+        headers,
+        true,
     )?);
     let queue = Arc::new(Mutex::new(VecDeque::from(request.pages.clone())));
     let results = Arc::new(Mutex::new(Vec::<PageReceipt>::new()));
@@ -531,19 +610,17 @@ fn download_one(
     resume: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> PageReceipt {
-    let extension = extension_for(page.media_type.as_deref());
-    let filename = format!(
-        "page-{:05}-{}.{}",
+    let stem = format!(
+        "page-{:05}-{}",
         page.ordinal,
-        sanitize_filename(&page.page_id),
-        extension
+        sanitize_filename(&page.page_id)
     );
-    let target = output_dir.join(filename);
+    let filename = |extension: &str| output_dir.join(format!("{stem}.{extension}"));
     let mut base = PageReceipt {
         page_id: page.page_id.clone(),
         chapter_id: page.chapter_id.clone(),
         ordinal: page.ordinal,
-        locator: page.locator.clone(),
+        locator: public_locator(&page.locator),
         relative_path: None,
         sha256: None,
         bytes: 0,
@@ -556,32 +633,25 @@ fn download_one(
         base.error = Some("cancelled".into());
         return base;
     }
-    if resume && target.exists() {
-        match fs::read(&target).and_then(|body| {
-            validate_image(
-                200,
-                page.media_type.as_deref(),
-                &body,
-                client.policy.max_body_bytes,
-            )
-            .map_err(|e| std::io::Error::other(e.to_string()))
-        }) {
-            Ok(body) => {
-                base.relative_path = Some(
-                    target
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into(),
-                );
-                base.sha256 = Some(sha256_hex(&fs::read(&target).unwrap_or_default()));
-                base.bytes = body.bytes;
-                base.validation = Some(body);
-                return base;
+    // CDNs can negotiate a different format than the URL suffix suggests.
+    if resume {
+        for ext in ["jpg", "png", "webp", "gif"] {
+            let target = filename(ext);
+            let Ok(bytes) = fs::read(&target) else {
+                continue;
+            };
+            let Ok(validation) = validate_image(200, None, &bytes, client.policy.max_body_bytes)
+            else {
+                continue;
+            };
+            if extension_for(Some(&validation.media_type)) != ext {
+                continue;
             }
-            Err(_) => {
-                let _ = fs::remove_file(&target);
-            }
+            base.relative_path = Some(format!("{stem}.{ext}"));
+            base.sha256 = Some(sha256_hex(&bytes));
+            base.bytes = validation.bytes;
+            base.validation = Some(validation);
+            return base;
         }
     }
     match client.fetch(&page.locator).and_then(|response| {
@@ -596,12 +666,14 @@ fn download_one(
             client.policy.max_body_bytes,
         )?;
         let hash = sha256_hex(&response.body);
+        let extension = extension_for(Some(&validation.media_type));
+        let target = filename(extension);
         let tmp = target.with_extension(format!("{extension}.part"));
         fs::write(&tmp, &response.body)?;
         fs::rename(&tmp, &target)?;
-        Ok((validation, hash, response.body.len() as u64))
+        Ok((validation, hash, response.body.len() as u64, target))
     }) {
-        Ok((validation, hash, bytes)) => {
+        Ok((validation, hash, bytes, target)) => {
             base.relative_path = Some(
                 target
                     .file_name()
@@ -616,6 +688,10 @@ fn download_one(
         Err(error) => base.error = Some(error.to_string()),
     }
     base
+}
+
+pub(crate) fn public_locator(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or_default().to_owned()
 }
 
 fn extension_for(media_type: Option<&str>) -> &'static str {

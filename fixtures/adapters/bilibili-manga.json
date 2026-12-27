@@ -12,5 +12,5 @@
     "https://www.bilibili.com/video/12345"
   ],
   "expected_status": "unavailable",
-  "expected_registration_status": "probe-only"
+  "expected_registration_status": "implemented"
 }

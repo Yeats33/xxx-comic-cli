@@ -1,11 +1,9 @@
 # 安全边界
 
-- 默认 CLI 只读离线 fixture，`--url` 不发起网络请求。
-- 适配器只解析脱敏 HTML 或结构化 contract fixture，不请求图片字节，不执行网页脚本，不跟随下载链接。
-- 不接受、不读取、不提交凭据、Cookie、缓存、网页临时响应或真实漫画文件。
-- `FetchPolicy` 要求显式网络、robots、host、请求次数、间隔和响应大小约束。当前 fixture 探针使用离线策略。
-- `writes.performed` 在当前探针中始终为 `false`。
-- `ReadestInbox` 只是未来导出目标枚举，不代表当前存在导入能力。当前未访问 Readest 或 Koofr。
-- 成人分级是来源元数据，不能代替外层成人内容边界判断。风险不明时停止并返回 `blocked`。
-- 新增五个站点是 `probe-only`。它们只生成 URL/ID 边界和 `unavailable` 回执，不能启动下载、导出或图片请求。
-- lanyeeee 参考仓库只提供概念和接口参考。它们的代码、凭据、缓存、站点响应和真实内容没有进入本项目。
+- `--fixture` 使用离线 contract fixture。 `--url` 只在调用者显式传入时访问公开 HTTPS，`download` 还必须显式传入 `--network`。
+- live adapter 使用站点 allow-list、HTTPS、超时、请求总数、限速、重试、响应大小、图片签名和尺寸校验。重定向不能降级到 HTTP 或越过允许 host。
+- 站点 adapter 不执行网页 JavaScript。Manhuagui 的 LZ-String 和打包字典、WNACG 的 `imglist` 对象、Hitomi 的 `galleryinfo` 与 `gg.js` 都按受限字符串和 JSON 解析。
+- Bilibili Cookie 只能通过 `XXX_COMIC_BILIBILI_COOKIE` 显式提供。CopyManga token 只能通过 `XXX_COMIC_COPYMANGA_TOKEN` 显式提供。CopyManga API 和图片 host override 只能通过 `XXX_COMIC_COPYMANGA_API_HOST` 与 `XXX_COMIC_COPYMANGA_IMAGE_HOST` 显式提供。代码不含秘密。
+- Manhuagui 的图片鉴权 `sl.e/sl.m` 只保留在请求内存中，报告、manifest 和普通日志会移除 URL query。WNACG 图片 `verify` query 同样只用于请求。
+- `--output` 必须由调用者显式指定。真实图片、manifest、CBZ、EPUB、PDF、响应缓存和凭据只放 `/tmp`。仓库不会访问 Readest 或 Koofr。
+- 导出只接受完整 manifest。CBZ、EPUB 和 PDF 都包含已校验图片，PDF 会把每页转为 RGB JPEG 后嵌入 PDF。

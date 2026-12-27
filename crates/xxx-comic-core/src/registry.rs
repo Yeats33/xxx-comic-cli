@@ -70,11 +70,11 @@ fn jmcomic_descriptor() -> AdapterDescriptor {
         adapter_id: "jmcomic".into(),
         category_id: "adult_manga".into(),
         official_hosts: vec!["18comic.vip".into(), "jmcomic.vip".into()],
-        candidate_hosts: vec!["18comic.org".into(), "jmcomic.org".into()],
+        candidate_hosts: vec!["18comic.org".into(), "jmcomic.org".into(), "www.cdnhth.net".into(), "www.cdnbea.net".into()],
         capabilities: JmcomicAdapter::default().capabilities(),
         default_fetch_policy: FetchPolicy::offline(),
-        status: AdapterStatus::Blocked,
-        reason: "The current public JMComic entry redirects to a domain-parking page. Downloads remain blocked until a confirmed public domain and structured jmcomic-cli info response are available.".into(),
+        status: AdapterStatus::Implemented,
+        reason: "Delegates public metadata and chapter downloads to the formal jmcomic-cli using fixed argv, then emits xxx-comic manifests for verify/export.".into(),
         fixture_url: "https://18comic.vip/album/12345".into(),
     }
 }

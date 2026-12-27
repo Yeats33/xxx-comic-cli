@@ -1,0 +1,14 @@
+{
+  "id": 12345,
+  "name": "fixture title",
+  "description": "offline JMComic info contract",
+  "author": ["fixture author"],
+  "tags": ["fixture", "中文"],
+  "chapterInfos": [
+    {
+      "chapterId": 12345,
+      "chapterTitle": "第1话",
+      "order": 1
+    }
+  ]
+}

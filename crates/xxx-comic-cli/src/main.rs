@@ -2,14 +2,15 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::Duration;
+use std::process::{Command as ProcessCommand, ExitCode};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use xxx_comic_core::download::{
-    download, pages_from_edition, validate_image, DownloadError, DownloadManifest, DownloadRequest,
-    PublicHttpClient,
+    download, pages_from_edition, sha256_hex, validate_image, CompletenessReceipt, DownloadError,
+    DownloadManifest, DownloadRequest, PageReceipt, PublicHttpClient,
 };
 use xxx_comic_core::export::{export_manifest, ExportFormat};
 use xxx_comic_core::{
+    jmcomic::{CommandOutput, JmcomicAdapter, JmcomicCommand, JmcomicExecutor},
     registry::{adapter_descriptors, adapter_for_url, create_adapter, descriptor},
     report::{BlockingEvidence, ProbeReport},
     FetchPolicy,
@@ -198,6 +199,120 @@ struct OperationFailure {
     http_status: Option<u16>,
     next_action: Option<String>,
     evidence: Vec<BlockingEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct JmcomicProcessExecutor;
+
+impl JmcomicExecutor for JmcomicProcessExecutor {
+    fn execute(&self, command: &JmcomicCommand) -> Result<CommandOutput, String> {
+        let output = ProcessCommand::new(&command.executable)
+            .args(&command.args)
+            .output()
+            .map_err(|error| format!("failed to execute {}: {error}", command.executable))?;
+        Ok(CommandOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+fn jmcomic_temp_dir(label: &str) -> Result<PathBuf, OperationFailure> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or_default();
+    let path = std::env::temp_dir().join(format!("xxx-comic-jmcomic-{label}-{nonce}"));
+    fs::create_dir_all(&path).map_err(|error| {
+        OperationFailure::failed(format!("failed to create JMComic temp dir: {error}"))
+    })?;
+    Ok(path)
+}
+
+fn write_jmcomic_config(
+    data_dir: &std::path::Path,
+    output_dir: &std::path::Path,
+    api_domain: &str,
+) -> Result<(), OperationFailure> {
+    fs::create_dir_all(data_dir)
+        .and_then(|_| fs::create_dir_all(output_dir))
+        .map_err(|error| {
+            OperationFailure::failed(format!("failed to create JMComic delegation dirs: {error}"))
+        })?;
+    let api_domain_mode = match api_domain {
+        "www.cdnzack.cc" => "Domain1",
+        "www.cdnhth.cc" => "Domain2",
+        "www.cdnhth.net" => "Domain3",
+        "www.cdnbea.net" => "Domain4",
+        "www.cdn-mspjmapiproxy.xyz" => "Domain5",
+        _ => "Custom",
+    };
+    let config = serde_json::json!({
+        "username": "",
+        "password": "",
+        "downloadDir": output_dir,
+        "exportDir": output_dir,
+        "apiDomainMode": api_domain_mode,
+        "customApiDomain": api_domain,
+        "proxyMode": "NoProxy"
+    });
+    fs::write(
+        data_dir.join("config.json"),
+        serde_json::to_vec_pretty(&config).expect("JMComic delegation config serializable"),
+    )
+    .map_err(|error| {
+        OperationFailure::failed(format!(
+            "failed to write JMComic delegation config: {error}"
+        ))
+    })
+}
+
+fn load_jmcomic_report(url: &str, operation: &str) -> Result<ProbeReport, OperationFailure> {
+    let adapter = JmcomicAdapter::default();
+    let data_dir = jmcomic_temp_dir("info-data")?;
+    write_jmcomic_config(&data_dir, &data_dir.join("output"), &adapter.api_domain)?;
+    let base_command = adapter.command_for_info(url).map_err(|error| {
+        OperationFailure::blocked(
+            error.to_string(),
+            url,
+            None,
+            "Use a canonical HTTPS JMComic album URL with a numeric work ID.",
+        )
+    })?;
+    let command = JmcomicCommand {
+        executable: base_command.executable,
+        args: std::iter::once("--data-dir".to_string())
+            .chain(std::iter::once(data_dir.to_string_lossy().into_owned()))
+            .chain(base_command.args)
+            .collect(),
+    };
+    let output = JmcomicProcessExecutor
+        .execute(&command)
+        .map_err(OperationFailure::failed)?;
+    if output.exit_code != 0 {
+        let detail = output
+            .stderr
+            .lines()
+            .last()
+            .unwrap_or("jmcomic-cli info failed")
+            .to_string();
+        return Err(OperationFailure::blocked(
+            detail,
+            url,
+            None,
+            "Use a currently reachable public JMComic API route, without credentials or access-control bypass.",
+        ));
+    }
+    let mut report = adapter
+        .report_from_info_output(url, &command, output)
+        .map_err(|error| OperationFailure::failed(error.to_string()))?;
+    report.operation = operation.into();
+    report
+        .stage_receipts
+        .iter_mut()
+        .for_each(|receipt| receipt.operation = operation.into());
+    Ok(report)
 }
 
 impl OperationFailure {
@@ -520,6 +635,9 @@ fn load_report(args: &OperationArgs, operation: &str) -> Result<ProbeReport, Ope
                 None,
                 "Use a canonical HTTPS work or chapter URL for the selected adapter.",
             ));
+        }
+        if selected.id() == "jmcomic" {
+            return load_jmcomic_report(url, operation);
         }
         let host = url::Url::parse(url)
             .ok()
@@ -884,6 +1002,9 @@ fn download_command(args: DownloadArgs) -> ExitCode {
             );
         }
     }
+    if report.adapter_id == "jmcomic" {
+        return jmcomic_download_command(args, report);
+    }
     let mut pages = pages_from_edition(&edition);
     pages.truncate(args.max_pages.max(1));
     let mut request = DownloadRequest {
@@ -929,6 +1050,189 @@ fn download_command(args: DownloadArgs) -> ExitCode {
             }
         }
         Err(error) => print_error("download", "failed", error.to_string(), args.json),
+    }
+}
+
+fn jmcomic_download_command(args: DownloadArgs, report: ProbeReport) -> ExitCode {
+    let Some(url) = args.url.as_deref() else {
+        return print_error(
+            "download",
+            "blocked",
+            "JMComic delegation requires --url so the source work can be verified",
+            args.json,
+        );
+    };
+    let Some(edition) = report.edition else {
+        return print_error(
+            "download",
+            "failed",
+            "discovery produced no edition",
+            args.json,
+        );
+    };
+    let Some(chapter) = edition.chapters.first() else {
+        return print_error(
+            "download",
+            "blocked",
+            "JMComic work has no chapters",
+            args.json,
+        );
+    };
+    let adapter = JmcomicAdapter::default();
+    let delegated_output = args.output.join("jmcomic-delegated");
+    let data_dir = match jmcomic_temp_dir("download-data") {
+        Ok(path) => path,
+        Err(error) => return print_failure("download", error, args.json),
+    };
+    if let Err(error) = write_jmcomic_config(&data_dir, &delegated_output, &adapter.api_domain) {
+        return print_failure("download", error, args.json);
+    }
+    let command = match adapter.command_for_download(
+        url,
+        &chapter.chapter_id,
+        &data_dir.to_string_lossy(),
+        &delegated_output.to_string_lossy(),
+    ) {
+        Ok(command) => command,
+        Err(error) => return print_error("download", "blocked", error.to_string(), args.json),
+    };
+    let output = match JmcomicProcessExecutor.execute(&command) {
+        Ok(output) => output,
+        Err(error) => return print_error("download", "failed", error, args.json),
+    };
+    if output.exit_code != 0 {
+        return print_error(
+            "download",
+            "blocked",
+            format!(
+                "jmcomic-cli download exited with {}: {}",
+                output.exit_code,
+                output.stderr.lines().last().unwrap_or("unknown error")
+            ),
+            args.json,
+        );
+    }
+    let mut image_paths = Vec::new();
+    collect_jmcomic_images(&delegated_output, &mut image_paths);
+    image_paths.sort();
+    image_paths.retain(|path| {
+        path.file_stem()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.chars().all(|c| c.is_ascii_digit()))
+    });
+    image_paths.truncate(args.max_pages.max(1));
+    if image_paths.is_empty() {
+        return print_error(
+            "download",
+            "failed",
+            "jmcomic-cli completed without numeric chapter image files",
+            args.json,
+        );
+    }
+    let mut pages = Vec::new();
+    for (index, path) in image_paths.iter().enumerate() {
+        let body = match fs::read(path) {
+            Ok(body) => body,
+            Err(error) => return print_error("download", "failed", error.to_string(), args.json),
+        };
+        let validation = match validate_image(200, None, &body, usize::MAX) {
+            Ok(validation) => validation,
+            Err(error) => return print_error("download", "failed", error.to_string(), args.json),
+        };
+        let relative = match path.strip_prefix(&args.output) {
+            Ok(relative) => relative.to_string_lossy().into_owned(),
+            Err(error) => {
+                return print_error(
+                    "download",
+                    "failed",
+                    format!("delegated image escaped output directory: {error}"),
+                    args.json,
+                )
+            }
+        };
+        pages.push(PageReceipt {
+            page_id: format!(
+                "{}:{}:{}",
+                edition.edition_id,
+                chapter.chapter_id,
+                index + 1
+            ),
+            chapter_id: chapter.chapter_id.clone(),
+            ordinal: (index + 1) as u32,
+            locator: chapter.entry_url.clone(),
+            relative_path: Some(relative),
+            sha256: Some(sha256_hex(&body)),
+            bytes: body.len() as u64,
+            attempts: 1,
+            validation: Some(validation),
+            error: None,
+            provenance: chapter.provenance.clone(),
+        });
+    }
+    let manifest = DownloadManifest {
+        contract_version: xxx_comic_core::download::DOWNLOAD_MANIFEST_VERSION.into(),
+        edition_id: edition.edition_id,
+        generated_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_secs().to_string())
+            .unwrap_or_else(|_| "0".into()),
+        source_provenance: vec![chapter.provenance.clone()],
+        completeness: CompletenessReceipt {
+            expected_pages: pages.len(),
+            downloaded_pages: pages.len(),
+            failed_pages: Vec::new(),
+            duplicate_pages: Vec::new(),
+            missing_ordinals: Vec::new(),
+            ordered: true,
+            complete: true,
+        },
+        pages,
+        cancelled: false,
+        output_dir: args.output.to_string_lossy().into(),
+    };
+    if let Err(error) = fs::create_dir_all(&args.output).and_then(|_| {
+        fs::write(
+            args.output.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).expect("manifest serializable"),
+        )
+    }) {
+        return print_error("download", "failed", error.to_string(), args.json);
+    }
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&manifest).expect("manifest serializable")
+        );
+    } else {
+        println!(
+            "downloaded={} complete=true manifest={}",
+            manifest.pages.len(),
+            args.output.join("manifest.json").display()
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn collect_jmcomic_images(root: &std::path::Path, output: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_jmcomic_images(&path, output);
+        } else if path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "gif" | "webp"
+                )
+            })
+        {
+            output.push(path);
+        }
     }
 }
 fn reqwest_host(url: &str) -> Option<String> {

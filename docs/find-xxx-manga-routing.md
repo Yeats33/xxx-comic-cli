@@ -20,7 +20,7 @@ find-book request.v2
 | route key | status | allowed operation | handoff |
 | --- | --- | --- | --- |
 | `hanimeone` | confirmed/implemented | read-only metadata and visible-entry probe | `xxx-comic-cli` HanimeOne adapter |
-| `jmcomic` | confirmed/implemented | URL/ID boundary and explicit info delegation | `jmcomic-cli`, authorization required for execution |
+| `jmcomic` | confirmed/implemented | URL/ID boundary, structured info, chapter listing and fixed-argv download delegation | `jmcomic-cli info <COMIC_ID> --json`, then `jmcomic-cli download <COMIC_ID> --chapter <CHAPTER_ID>` |
 | `bilibili-manga` | candidate/probe-only | URL/ID boundary fixture only | return `unavailable`, do not request login/API/images |
 | `manhuagui` | candidate/probe-only | URL/ID/chapter boundary fixture only | return `unavailable`, do not parse hidden state/images |
 | `wnacg` | candidate/probe-only | URL/ID/chapter boundary fixture only | return `unavailable`, do not execute page scripts |

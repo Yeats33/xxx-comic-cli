@@ -38,6 +38,7 @@ RUSTUP_TOOLCHAIN=1.99.1 cargo run -p xxx-comic-cli -- probe --adapter bilibili-m
 | `copymanga` | `probe-only` | slug work ID 和 URL/chapter boundary | `fixtures/adapters/copymanga.json`，未实现 client、章节 API 或下载 |
 
 CLI `adapters` 输出包含每个 ID、状态、能力、官方/候选 host、fixture URL、原因和默认 FetchPolicy。registry 是唯一运行时登记来源，README 不是能力登记。
+人类可读的完整矩阵见 `docs/capability-matrix.md`。
 
 ## 契约和路由
 

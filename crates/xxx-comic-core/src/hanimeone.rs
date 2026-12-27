@@ -26,6 +26,7 @@ impl ComicAdapter for HanimeOneAdapter {
             AdapterCapability::ListChapters,
             AdapterCapability::ListAssets,
             AdapterCapability::FetchMetadata,
+            AdapterCapability::Search,
             AdapterCapability::Download,
             AdapterCapability::Export,
         ]

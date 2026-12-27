@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 pub const ADAPTER_CONTRACT_VERSION: &str = "find-book.adapter.v1";
 pub const RECEIPT_CONTRACT_VERSION: &str = "find-book.receipt.v1";
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QualityMetadata {
+    pub chapter_count: Option<u32>,
+    pub page_count: Option<u32>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
+    pub image_resolution: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProbeStatus {
@@ -100,6 +109,8 @@ pub struct ProbeReport {
     pub next_actions: Vec<String>,
     pub blocking: Option<BlockingReceipt>,
     pub writes: WritesReport,
+    #[serde(default)]
+    pub quality: QualityMetadata,
 }
 
 impl ProbeReport {
@@ -139,7 +150,42 @@ impl ProbeReport {
             next_actions: Vec::new(),
             blocking: None,
             writes,
+            quality: QualityMetadata::default(),
         }
+    }
+
+    /// Populate comparable counts from the edition and explicitly observed
+    /// metadata. Unknown values remain absent instead of being inferred.
+    pub fn refresh_quality(&mut self) {
+        let Some(edition) = self.edition.as_ref() else {
+            return;
+        };
+        if !edition.chapters.is_empty() {
+            self.quality.chapter_count = Some(edition.chapters.len() as u32);
+        }
+        let observed_pages = edition
+            .chapters
+            .iter()
+            .map(|chapter| chapter.pages.len() as u32)
+            .sum::<u32>();
+        if observed_pages > 0 {
+            self.quality.page_count = Some(observed_pages);
+        }
+        for (key, target) in [
+            ("page_count", &mut self.quality.page_count),
+            ("chapter_count", &mut self.quality.chapter_count),
+            ("image_width", &mut self.quality.image_width),
+            ("image_height", &mut self.quality.image_height),
+        ] {
+            if target.is_none() {
+                *target = edition
+                    .metadata
+                    .fields
+                    .get(key)
+                    .and_then(|value| value.parse::<u32>().ok());
+            }
+        }
+        self.quality.image_resolution = edition.metadata.fields.get("image_resolution").cloned();
     }
 
     pub fn add_stage_receipt(
@@ -206,5 +252,30 @@ mod tests {
         let legacy = report.legacy_v1_bridge();
         assert_eq!(legacy.contract_version, "find-book.v1");
         assert_eq!(legacy.source_contract_version, "find-book.adapter.v1");
+    }
+
+    #[test]
+    fn quality_refresh_keeps_unknown_dimensions_unknown() {
+        let mut report = ProbeReport::empty("wnacg", ProbeStatus::Succeeded);
+        report.edition = Some(Edition {
+            edition_id: "wnacg:123:web".into(),
+            work_id: "wnacg:123".into(),
+            label: None,
+            language: None,
+            chapters: Vec::new(),
+            cover: None,
+            metadata: crate::model::Metadata::default(),
+            provenance: crate::model::Provenance {
+                adapter_id: "wnacg".into(),
+                source_url: "https://www.wnacg.com/photos-index-aid-123.html".into(),
+                observed_at: None,
+                evidence: Vec::new(),
+            },
+        });
+        report.refresh_quality();
+        assert_eq!(report.quality.chapter_count, None);
+        assert_eq!(report.quality.page_count, None);
+        assert_eq!(report.quality.image_width, None);
+        assert_eq!(report.quality.image_height, None);
     }
 }

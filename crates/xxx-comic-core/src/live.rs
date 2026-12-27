@@ -21,6 +21,7 @@ pub(crate) fn capabilities() -> Vec<AdapterCapability> {
         ListAssets,
         Download,
         Export,
+        Search,
     ]
 }
 

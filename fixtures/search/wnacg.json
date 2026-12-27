@@ -1,0 +1,34 @@
+{
+  "contract_version": "xxx-comic.search.v1",
+  "query": "sample",
+  "results": [
+    {
+      "adapter": "wnacg",
+      "query": "sample",
+      "status": "succeeded",
+      "candidates": [
+        {
+          "work_id": "wnacg:12345",
+          "title": "Sample Work",
+          "aliases": ["Sample Alias"],
+          "authors": ["Sample Artist"],
+          "chapter_count": 1,
+          "page_count": 12,
+          "image_width": null,
+          "image_height": null,
+          "image_resolution": null,
+          "cover_url": "https://img.example.invalid/sample.jpg",
+          "source_url": "https://www.wnacg.com/photos-index-aid-12345.html"
+        }
+      ],
+      "blocking": null,
+      "evidence": [
+        {
+          "kind": "offline_fixture",
+          "reference": "fixtures/search/wnacg.json",
+          "detail": "Synthetic search contract fixture"
+        }
+      ]
+    }
+  ]
+}

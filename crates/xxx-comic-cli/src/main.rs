@@ -13,7 +13,7 @@ use xxx_comic_core::{
     jmcomic::{CommandOutput, JmcomicAdapter, JmcomicCommand, JmcomicExecutor},
     live::Resolution,
     registry::{adapter_descriptors, adapter_for_url, create_adapter, descriptor},
-    report::{BlockingEvidence, ProbeReport},
+    report::{BlockingEvidence, BlockingReceipt, ProbeReport},
     FetchPolicy,
 };
 
@@ -47,6 +47,8 @@ enum Command {
     Export(ExportArgs),
     /// 校验 manifest、文件、SHA-256、图片尺寸和页序
     Verify(VerifyArgs),
+    /// 按标题或作者查找站内候选，并返回可比较的质量元数据
+    Search(SearchArgs),
     /// 兼容旧入口，等同于 discover
     Probe(OperationArgs),
 }
@@ -107,6 +109,18 @@ struct ExportArgs {
 struct VerifyArgs {
     #[arg(long)]
     manifest: PathBuf,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct SearchArgs {
+    #[arg(long, value_enum, default_value_t = AdapterName::Auto)]
+    adapter: AdapterName,
+    #[arg(long)]
+    query: String,
+    #[arg(long)]
+    fixture: Option<PathBuf>,
     #[arg(long)]
     json: bool,
 }
@@ -840,9 +854,586 @@ fn robots_policy(robots: &str, path: &str) -> RobotsPolicy {
     result
 }
 
+fn html_text(value: &str) -> String {
+    let without_tags = regex::Regex::new(r"(?s)<[^>]*>")
+        .expect("constant tag regex")
+        .replace_all(value, " ")
+        .into_owned();
+    without_tags
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn search_blocked(
+    adapter: &str,
+    query: &str,
+    reason: impl Into<String>,
+    endpoint: impl Into<String>,
+    status: Option<u16>,
+    next_action: impl Into<String>,
+    evidence: Vec<BlockingEvidence>,
+) -> AdapterSearchResult {
+    let endpoint = endpoint.into();
+    let reason = reason.into();
+    AdapterSearchResult {
+        adapter: adapter.into(),
+        query: query.into(),
+        status: "blocked".into(),
+        candidates: Vec::new(),
+        blocking: Some(BlockingReceipt {
+            reason,
+            url: endpoint,
+            http_status: status,
+            next_action: next_action.into(),
+            evidence: evidence.clone(),
+        }),
+        evidence,
+    }
+}
+
+fn fetch_search_endpoint(
+    adapter: &str,
+    query: &str,
+    host: &str,
+    endpoint: &str,
+) -> Result<(String, Vec<BlockingEvidence>), Box<AdapterSearchResult>> {
+    let mut policy = FetchPolicy::public_metadata_probe(host);
+    policy.max_requests = 3;
+    let robots_client =
+        PublicHttpClient::new(policy.clone(), 1, Duration::from_secs(20)).map_err(|error| {
+            Box::new(search_blocked(
+                adapter,
+                query,
+                format!("could not create public search client: {error}"),
+                endpoint,
+                None,
+                "Retry with a reachable public HTTPS search endpoint.",
+                Vec::new(),
+            ))
+        })?;
+    let robots_url = format!("https://{host}/robots.txt");
+    let mut evidence = Vec::new();
+    match robots_client.fetch_public(&robots_url) {
+        Ok(robots) if (200..300).contains(&robots.status) => {
+            evidence.push(BlockingEvidence {
+                kind: "robots".into(),
+                reference: robots_url.clone(),
+                detail: format!("robots.txt returned HTTP {}", robots.status),
+            });
+            let path = url::Url::parse(endpoint)
+                .map(|url| url.path().to_string())
+                .unwrap_or_else(|_| "/".into());
+            let rules = robots_policy(&String::from_utf8_lossy(&robots.body), &path);
+            if rules.denied {
+                return Err(Box::new(search_blocked(
+                    adapter,
+                    query,
+                    format!("robots.txt disallows the public search path: {endpoint}"),
+                    endpoint,
+                    Some(robots.status),
+                    "Use a public search path permitted by the site robots policy.",
+                    evidence,
+                )));
+            }
+            if let Some(delay_ms) = rules.crawl_delay_ms {
+                policy.min_delay_ms = policy.min_delay_ms.max(delay_ms);
+            }
+        }
+        Err(DownloadError::HttpStatus { status: 404 }) => {
+            evidence.push(BlockingEvidence {
+                kind: "robots".into(),
+                reference: robots_url,
+                detail: "robots.txt returned HTTP 404, so no site rule was available".into(),
+            });
+        }
+        Err(error) => {
+            return Err(Box::new(search_blocked(
+                adapter,
+                query,
+                format!("public robots request failed: {error}"),
+                robots_url,
+                None,
+                "Retry later when the public robots endpoint is reachable.",
+                evidence,
+            )));
+        }
+        _ => {}
+    }
+    let client = PublicHttpClient::new(policy, 1, Duration::from_secs(20)).map_err(|error| {
+        Box::new(search_blocked(
+            adapter,
+            query,
+            format!("could not create public search client: {error}"),
+            endpoint,
+            None,
+            "Retry with a reachable public HTTPS search endpoint.",
+            evidence.clone(),
+        ))
+    })?;
+    let body = client.fetch_public(endpoint).map_err(|error| {
+        let status = match error {
+            DownloadError::HttpStatus { status } => Some(status),
+            _ => None,
+        };
+        search_blocked(
+            adapter,
+            query,
+            format!("public search request failed: {error}"),
+            endpoint,
+            status,
+            "Retry later or use a public search route accepted by the site.",
+            evidence.clone(),
+        )
+    })?;
+    evidence.push(BlockingEvidence {
+        kind: "source_response".into(),
+        reference: endpoint.into(),
+        detail: format!("search response returned HTTP {}", body.status),
+    });
+    Ok((String::from_utf8_lossy(&body.body).into_owned(), evidence))
+}
+
+fn search_hanimeone(query: &str) -> AdapterSearchResult {
+    let endpoint = format!(
+        "https://hanimeone.me/comics/search?query={}",
+        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+    );
+    let (body, evidence) =
+        match fetch_search_endpoint("hanimeone", query, "hanimeone.me", &endpoint) {
+            Ok(value) => value,
+            Err(result) => return *result,
+        };
+    let pattern = regex::Regex::new(
+        r#"(?s)<a[^>]+href="https://hanimeone\.me/comic/(?P<id>\d+)"[^>]*>.*?<div[^>]+class="comic-rows-videos-title"[^>]*>(?P<title>.*?)</div>"#,
+    )
+    .expect("constant HanimeOne search regex");
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for capture in pattern.captures_iter(&body) {
+        let id = capture["id"].to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        candidates.push(SearchCandidate {
+            work_id: format!("hanimeone:{id}"),
+            title: Some(html_text(&capture["title"])),
+            aliases: Vec::new(),
+            authors: Vec::new(),
+            chapter_count: None,
+            page_count: None,
+            image_width: None,
+            image_height: None,
+            image_resolution: None,
+            cover_url: None,
+            source_url: format!("https://hanimeone.me/comic/{id}"),
+        });
+    }
+    AdapterSearchResult {
+        adapter: "hanimeone".into(),
+        query: query.into(),
+        status: "succeeded".into(),
+        candidates,
+        blocking: None,
+        evidence,
+    }
+}
+
+fn search_wnacg(query: &str) -> AdapterSearchResult {
+    let endpoint = format!(
+        "https://www.wnacg.com/search/?q={}",
+        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+    );
+    let (body, evidence) = match fetch_search_endpoint("wnacg", query, "www.wnacg.com", &endpoint) {
+        Ok(value) => value,
+        Err(result) => return *result,
+    };
+    let pattern = regex::Regex::new(
+        r#"<a[^>]+href="/photos-index-aid-(?P<id>\d+)\.html"[^>]+title="(?P<title>[^"]*)""#,
+    )
+    .expect("constant WNACG search regex");
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for capture in pattern.captures_iter(&body) {
+        let id = capture["id"].to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        candidates.push(SearchCandidate {
+            work_id: format!("wnacg:{id}"),
+            title: Some(html_text(&capture["title"])),
+            aliases: Vec::new(),
+            authors: Vec::new(),
+            chapter_count: None,
+            page_count: None,
+            image_width: None,
+            image_height: None,
+            image_resolution: None,
+            cover_url: None,
+            source_url: format!("https://www.wnacg.com/photos-index-aid-{id}.html"),
+        });
+    }
+    AdapterSearchResult {
+        adapter: "wnacg".into(),
+        query: query.into(),
+        status: "succeeded".into(),
+        candidates,
+        blocking: None,
+        evidence,
+    }
+}
+
+fn search_copymanga(query: &str) -> AdapterSearchResult {
+    let endpoint = format!(
+        "https://api.copy202601.com/api/v3/search/comic?limit=20&q={}",
+        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
+    );
+    let (body, evidence) =
+        match fetch_search_endpoint("copymanga", query, "api.copy202601.com", &endpoint) {
+            Ok(value) => value,
+            Err(result) => return *result,
+        };
+    let parsed: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(value) => value,
+        Err(error) => {
+            return search_blocked(
+                "copymanga",
+                query,
+                format!("CopyManga search response was not JSON: {error}"),
+                endpoint,
+                None,
+                "Retry with the current public CopyManga API route.",
+                evidence,
+            )
+        }
+    };
+    let mut candidates = Vec::new();
+    if let Some(list) = parsed["results"]["list"].as_array() {
+        for item in list {
+            let Some(id) = item["path_word"]
+                .as_str()
+                .or_else(|| item["comic_path_word"].as_str())
+                .or_else(|| item["id"].as_str())
+            else {
+                continue;
+            };
+            let authors = item["author"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|author| author["name"].as_str().or_else(|| author.as_str()))
+                .map(str::to_owned)
+                .collect();
+            candidates.push(SearchCandidate {
+                work_id: format!("copymanga:{id}"),
+                title: item["name"]
+                    .as_str()
+                    .or_else(|| item["title"].as_str())
+                    .map(str::to_owned),
+                aliases: Vec::new(),
+                authors,
+                chapter_count: item["chapter_count"].as_u64().map(|n| n as u32),
+                page_count: item["page_count"].as_u64().map(|n| n as u32),
+                image_width: None,
+                image_height: None,
+                image_resolution: None,
+                cover_url: item["cover"]
+                    .as_str()
+                    .or_else(|| item["cover_url"].as_str())
+                    .map(str::to_owned),
+                source_url: format!("https://www.copymanga.tv/comic/{id}"),
+            });
+        }
+    }
+    AdapterSearchResult {
+        adapter: "copymanga".into(),
+        query: query.into(),
+        status: "succeeded".into(),
+        candidates,
+        blocking: None,
+        evidence,
+    }
+}
+
+fn search_jmcomic(query: &str) -> AdapterSearchResult {
+    let mut adapter = JmcomicAdapter::default();
+    if std::env::var_os("JMCOMIC_CLI").is_none() {
+        let formal = PathBuf::from("/root/.local/lib/book-jmcomic/jmcomic-cli");
+        if formal.is_file() {
+            adapter.executable = formal.to_string_lossy().into_owned();
+        }
+    }
+    let data_dir = match jmcomic_temp_dir("search-data") {
+        Ok(path) => path,
+        Err(error) => {
+            return search_blocked(
+                "jmcomic",
+                query,
+                error.error,
+                "jmcomic-cli search",
+                None,
+                "Provide the formal jmcomic-cli executable and a reachable public API route.",
+                Vec::new(),
+            )
+        }
+    };
+    if let Err(error) =
+        write_jmcomic_config(&data_dir, &data_dir.join("output"), &adapter.api_domain)
+    {
+        return search_blocked(
+            "jmcomic",
+            query,
+            error.error,
+            "jmcomic-cli search",
+            None,
+            "Provide a valid JMComic API domain configuration.",
+            Vec::new(),
+        );
+    }
+    let command = JmcomicCommand {
+        executable: adapter.executable.clone(),
+        args: vec![
+            "--data-dir".into(),
+            data_dir.to_string_lossy().into_owned(),
+            "search".into(),
+            query.into(),
+            "--json".into(),
+        ],
+    };
+    let output = match JmcomicProcessExecutor.execute(&command) {
+        Ok(output) => output,
+        Err(error) => {
+            return search_blocked(
+                "jmcomic",
+                query,
+                error,
+                "jmcomic-cli search",
+                None,
+                "Install the formal jmcomic-cli release or set JMCOMIC_CLI.",
+                Vec::new(),
+            )
+        }
+    };
+    if output.exit_code != 0 {
+        return search_blocked(
+            "jmcomic",
+            query,
+            format!(
+                "jmcomic-cli search exited with {}: {}",
+                output.exit_code,
+                output.stderr.lines().last().unwrap_or("unknown error")
+            ),
+            "jmcomic-cli search",
+            None,
+            "Retry the formal public JMComic search route without credentials or access-control bypass.",
+            vec![BlockingEvidence {
+                kind: "command".into(),
+                reference: command.executable,
+                detail: format!("exit_code={}", output.exit_code),
+            }],
+        );
+    }
+    let parsed: serde_json::Value = match serde_json::from_str(&output.stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            return search_blocked(
+                "jmcomic",
+                query,
+                format!("jmcomic-cli search JSON could not be parsed: {error}"),
+                "jmcomic-cli search",
+                None,
+                "Retry with the formal jmcomic-cli JSON output.",
+                Vec::new(),
+            )
+        }
+    };
+    let mut candidates = Vec::new();
+    if let Some(items) = parsed["content"].as_array() {
+        for item in items {
+            let Some(id) = item["id"].as_i64() else {
+                continue;
+            };
+            candidates.push(SearchCandidate {
+                work_id: format!("jmcomic:{id}"),
+                title: item["name"].as_str().map(str::to_owned),
+                aliases: Vec::new(),
+                authors: item["author"]
+                    .as_str()
+                    .map(|value| vec![value.to_owned()])
+                    .unwrap_or_default(),
+                chapter_count: None,
+                page_count: None,
+                image_width: None,
+                image_height: None,
+                image_resolution: None,
+                cover_url: item["image"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned),
+                source_url: format!("https://18comic.vip/album/{id}"),
+            });
+        }
+    }
+    let candidate_count = candidates.len();
+    AdapterSearchResult {
+        adapter: "jmcomic".into(),
+        query: query.into(),
+        status: "succeeded".into(),
+        candidates,
+        blocking: None,
+        evidence: vec![BlockingEvidence {
+            kind: "command".into(),
+            reference: "jmcomic-cli search --json".into(),
+            detail: format!("exit_code=0 candidates={candidate_count}"),
+        }],
+    }
+}
+
+fn search_adapter(adapter: &str, query: &str) -> AdapterSearchResult {
+    match adapter {
+        "hanimeone" => search_hanimeone(query),
+        "jmcomic" => search_jmcomic(query),
+        "wnacg" => search_wnacg(query),
+        "copymanga" => search_copymanga(query),
+        "bilibili-manga" => search_blocked(
+            adapter,
+            query,
+            "No verified public title/author search method is available in the Bilibili Manga adapter. The known ComicDetail route is work-ID based and requires its explicit authorization boundary.",
+            "https://manga.bilibili.com/",
+            None,
+            "Use a canonical Bilibili Manga work URL or configure the explicit cookie before metadata discovery.",
+            vec![BlockingEvidence {
+                kind: "capability_probe".into(),
+                reference: "https://manga.bilibili.com/robots.txt".into(),
+                detail: "HTTP 404 during the 2026-12-27 public route probe; no search response was treated as available.".into(),
+            }],
+        ),
+        "manhuagui" => search_blocked(
+            adapter,
+            query,
+            "The public Manhuagui search endpoint timed out during the live probe.",
+            "https://www.manhuagui.com/s/",
+            None,
+            "Retry later when the public endpoint is reachable. Do not bypass access controls.",
+            vec![BlockingEvidence {
+                kind: "host_reachability".into(),
+                reference: "https://www.manhuagui.com/robots.txt".into(),
+                detail: "Connection timed out during the 2026-12-27 public search probe.".into(),
+            }],
+        ),
+        "hitomi" => search_blocked(
+            adapter,
+            query,
+            "Hitomi's public search page returned an HTML shell whose result list is populated by client-side requests. No static public search response was verified by this adapter.",
+            "https://hitomi.la/search.html",
+            Some(200),
+            "Use a canonical Hitomi gallery URL for metadata discovery.",
+            vec![BlockingEvidence {
+                kind: "source_response".into(),
+                reference: "https://hitomi.la/search.html".into(),
+                detail: "HTTP 200 HTML shell had no result entries without executing site scripts.".into(),
+            }],
+        ),
+        _ => search_blocked(
+            adapter,
+            query,
+            "Adapter is not registered.",
+            "",
+            None,
+            "Use an adapter ID from the adapters command.",
+            Vec::new(),
+        ),
+    }
+}
+
+fn search_command(args: SearchArgs) -> ExitCode {
+    if args.query.trim().is_empty() {
+        return print_error("search", "failed", "--query must not be empty", args.json);
+    }
+    let output = if let Some(path) = args.fixture {
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(error) => return print_error("search", "failed", error.to_string(), args.json),
+        };
+        match serde_json::from_slice::<SearchOutput>(&raw) {
+            Ok(mut output) => {
+                output.query = args.query.clone();
+                output
+            }
+            Err(error) => {
+                return print_error(
+                    "search",
+                    "failed",
+                    format!("invalid search fixture: {error}"),
+                    args.json,
+                )
+            }
+        }
+    } else {
+        let ids = if args.adapter.id() == "auto" {
+            adapter_descriptors()
+                .into_iter()
+                .map(|item| item.adapter_id)
+                .collect::<Vec<_>>()
+        } else {
+            vec![args.adapter.id().into()]
+        };
+        SearchOutput {
+            contract_version: "xxx-comic.search.v1".into(),
+            query: args.query.clone(),
+            results: ids
+                .iter()
+                .map(|id| search_adapter(id, &args.query))
+                .collect(),
+        }
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&output).expect("search output serializable")
+        );
+    } else {
+        for result in &output.results {
+            println!(
+                "adapter={} query={} status={} candidates={}",
+                result.adapter,
+                result.query,
+                result.status,
+                result.candidates.len()
+            );
+            for candidate in &result.candidates {
+                println!(
+                    "  {}\t{}\t{}",
+                    candidate.work_id,
+                    candidate.title.as_deref().unwrap_or("<unknown>"),
+                    candidate.source_url
+                );
+            }
+            if let Some(blocking) = &result.blocking {
+                println!("  blocked: {}", blocking.reason);
+            }
+        }
+    }
+    if output
+        .results
+        .iter()
+        .any(|result| result.status == "succeeded")
+    {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
 fn operation(args: OperationArgs, operation: &str) -> ExitCode {
     match load_report(&args, operation, None) {
-        Ok(Resolution { report, .. }) => {
+        Ok(Resolution { mut report, .. }) => {
+            report.refresh_quality();
             if args.json {
                 println!(
                     "{}",
@@ -1220,6 +1811,38 @@ struct VerifyResult {
     failed_pages: Vec<String>,
     errors: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+struct SearchCandidate {
+    work_id: String,
+    title: Option<String>,
+    aliases: Vec<String>,
+    authors: Vec<String>,
+    chapter_count: Option<u32>,
+    page_count: Option<u32>,
+    image_width: Option<u32>,
+    image_height: Option<u32>,
+    image_resolution: Option<String>,
+    cover_url: Option<String>,
+    source_url: String,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
+struct AdapterSearchResult {
+    adapter: String,
+    query: String,
+    status: String,
+    candidates: Vec<SearchCandidate>,
+    blocking: Option<BlockingReceipt>,
+    evidence: Vec<BlockingEvidence>,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize)]
+struct SearchOutput {
+    contract_version: String,
+    query: String,
+    results: Vec<AdapterSearchResult>,
+}
 fn verify_command(args: VerifyArgs) -> ExitCode {
     let raw = match fs::read(&args.manifest) {
         Ok(raw) => raw,
@@ -1296,6 +1919,7 @@ fn main() -> ExitCode {
         Command::Download(args) => download_command(args),
         Command::Export(args) => export_command(args),
         Command::Verify(args) => verify_command(args),
+        Command::Search(args) => search_command(args),
     }
 }
 

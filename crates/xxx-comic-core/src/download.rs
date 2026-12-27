@@ -912,8 +912,16 @@ mod tests {
     use std::io::Write;
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB\x60\x82";
+
+    fn unique_test_suffix() -> String {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".into())
+    }
 
     fn image_server(expected_requests: usize) -> (String, std::thread::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -966,7 +974,8 @@ mod tests {
             edition_id: "edition".into(),
             source_provenance: vec![],
             pages,
-            output_dir: std::env::temp_dir().join(format!("xxx-download-budget-{}", now_string())),
+            output_dir: std::env::temp_dir()
+                .join(format!("xxx-download-budget-{}", unique_test_suffix())),
             policy,
             retries: 0,
             max_concurrency: 1,
@@ -1005,8 +1014,6 @@ mod tests {
             body: body.to_vec(),
             attempts: 1,
             final_url: "https://i2.nhentai.net/".into(),
-        }
-    }
         }
     }
 
@@ -1049,7 +1056,7 @@ mod tests {
 
     #[test]
     fn records_duplicate_pages_and_supports_resume() {
-        let root = std::env::temp_dir().join(format!("xxx-download-{}", now_string()));
+        let root = std::env::temp_dir().join(format!("xxx-download-{}", unique_test_suffix()));
         let output = root.join("output");
         fs::create_dir_all(&root).unwrap();
         let image = root.join("image.png");
@@ -1085,7 +1092,8 @@ mod tests {
 
     #[test]
     fn records_missing_page_without_losing_manifest() {
-        let output = std::env::temp_dir().join(format!("xxx-download-missing-{}", now_string()));
+        let output =
+            std::env::temp_dir().join(format!("xxx-download-missing-{}", unique_test_suffix()));
         let page = DownloadPage {
             page_id: "missing".into(),
             chapter_id: "chapter".into(),
@@ -1109,7 +1117,8 @@ mod tests {
 
     #[test]
     fn sorts_concurrent_manifest_pages_and_marks_complete() {
-        let root = std::env::temp_dir().join(format!("xxx-download-ordered-{}", now_string()));
+        let root =
+            std::env::temp_dir().join(format!("xxx-download-ordered-{}", unique_test_suffix()));
         let output = root.join("output");
         fs::create_dir_all(&root).unwrap();
         let mut pages = Vec::new();
@@ -1134,6 +1143,7 @@ mod tests {
                 chapter_id: chapter_id.into(),
                 ordinal: 1,
                 locator: format!("file://{}", image_path.display()),
+                fallback_locator: None,
                 source_url: "file://fixture".into(),
                 media_type: Some("image/png".into()),
                 provenance: Provenance {

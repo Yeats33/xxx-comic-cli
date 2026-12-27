@@ -8,6 +8,7 @@ pub enum AdapterCapability {
     ListChapters,
     ListAssets,
     FetchMetadata,
+    Search,
     DelegateToExistingCli,
     Download,
     Export,

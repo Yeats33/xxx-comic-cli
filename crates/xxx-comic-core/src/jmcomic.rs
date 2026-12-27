@@ -368,6 +368,7 @@ impl ComicAdapter for JmcomicAdapter {
             AdapterCapability::ListChapters,
             AdapterCapability::ListAssets,
             AdapterCapability::FetchMetadata,
+            AdapterCapability::Search,
             AdapterCapability::DelegateToExistingCli,
             AdapterCapability::Download,
             AdapterCapability::Export,

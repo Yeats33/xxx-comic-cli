@@ -1,5 +1,6 @@
 //! Public HTTP downloading, image validation and reproducible manifests.
 use crate::model::{EvidenceKind, EvidenceRef, FetchPolicy, Provenance};
+use regex::Regex;
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +21,10 @@ pub struct DownloadPage {
     pub chapter_id: String,
     pub ordinal: u32,
     pub locator: String,
+    /// The source locator before a site-specific normalization step. This is
+    /// only used for tightly scoped, same-page fallback handling.
+    #[serde(default)]
+    pub fallback_locator: Option<String>,
     pub source_url: String,
     pub media_type: Option<String>,
     pub provenance: Provenance,
@@ -483,8 +488,25 @@ pub(crate) fn download_with_headers(
         ));
     }
     fs::create_dir_all(&request.output_dir)?;
+    let mut policy = request.policy.clone();
+    if policy
+        .allowed_hosts
+        .iter()
+        .any(|host| host == "i2.nhentai.net")
+        && request.pages.iter().any(|page| {
+            page.fallback_locator
+                .as_deref()
+                .is_some_and(|fallback| safe_nhentai_thumbnail_pair(&page.locator, fallback))
+        })
+        && !policy
+            .allowed_hosts
+            .iter()
+            .any(|host| host == "t2.nhentai.net")
+    {
+        policy.allowed_hosts.push("t2.nhentai.net".into());
+    }
     let client = Arc::new(PublicHttpClient::configured(
-        request.policy.clone(),
+        policy,
         request.retries,
         request.timeout,
         headers,
@@ -614,6 +636,27 @@ fn download_one(
     resume: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> PageReceipt {
+    download_one_with_fetch(
+        |locator| client.fetch(locator),
+        client,
+        page,
+        output_dir,
+        resume,
+        cancelled,
+    )
+}
+
+fn download_one_with_fetch<F>(
+    fetch: F,
+    client: &PublicHttpClient,
+    page: &DownloadPage,
+    output_dir: &Path,
+    resume: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> PageReceipt
+where
+    F: Fn(&str) -> Result<FetchResponse, DownloadError>,
+{
     let stem = format!(
         "page-{:05}-{}",
         page.ordinal,
@@ -658,25 +701,33 @@ fn download_one(
             return base;
         }
     }
-    match client.fetch(&page.locator).and_then(|response| {
-        base.attempts = response.attempts;
-        let validation = validate_image(
-            response.status,
-            response
-                .media_type
-                .as_deref()
-                .or(page.media_type.as_deref()),
-            &response.body,
-            client.policy.max_body_bytes,
-        )?;
-        let hash = sha256_hex(&response.body);
-        let extension = extension_for(Some(&validation.media_type));
-        let target = filename(extension);
-        let tmp = target.with_extension(format!("{extension}.part"));
-        fs::write(&tmp, &response.body)?;
-        fs::rename(&tmp, &target)?;
-        Ok((validation, hash, response.body.len() as u64, target))
-    }) {
+    let mut download_candidate = |locator: &str| {
+        fetch(locator).and_then(|response| {
+            base.attempts = base.attempts.saturating_add(response.attempts);
+            let validation = validate_image(
+                response.status,
+                response.media_type.as_deref().or_else(|| {
+                    if locator.ends_with(".webp") {
+                        Some("image/webp")
+                    } else if locator.ends_with(".jpg") {
+                        Some("image/jpeg")
+                    } else {
+                        page.media_type.as_deref()
+                    }
+                }),
+                &response.body,
+                client.policy.max_body_bytes,
+            )?;
+            let hash = sha256_hex(&response.body);
+            let extension = extension_for(Some(&validation.media_type));
+            let target = filename(extension);
+            let tmp = target.with_extension(format!("{extension}.part"));
+            fs::write(&tmp, &response.body)?;
+            fs::rename(&tmp, &target)?;
+            Ok((validation, hash, response.body.len() as u64, target))
+        })
+    };
+    let primary_error = match download_candidate(&page.locator) {
         Ok((validation, hash, bytes, target)) => {
             base.relative_path = Some(
                 target
@@ -688,10 +739,102 @@ fn download_one(
             base.sha256 = Some(hash);
             base.bytes = bytes;
             base.validation = Some(validation);
+            return base;
         }
-        Err(error) => base.error = Some(error.to_string()),
+        Err(error) => error,
+    };
+    if is_remote_fetch_failure(&primary_error) {
+        if let Some(fallback) = page
+            .fallback_locator
+            .as_deref()
+            .filter(|fallback| safe_nhentai_thumbnail_pair(&page.locator, fallback))
+        {
+            match download_candidate(fallback) {
+                Ok((validation, hash, bytes, target)) => {
+                    base.relative_path = Some(
+                        target
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into(),
+                    );
+                    base.sha256 = Some(hash);
+                    base.bytes = bytes;
+                    base.validation = Some(validation);
+                    base.provenance.evidence.push(EvidenceRef {
+                        kind: EvidenceKind::SourceResponse,
+                        reference: format!(
+                            "nhentai thumbnail fallback: {fallback} after {} failed",
+                            public_locator(&page.locator)
+                        ),
+                        fields_supported: vec![
+                            "fallback_locator".into(),
+                            "primary_locator_failed".into(),
+                        ],
+                    });
+                    return base;
+                }
+                Err(fallback_error) => {
+                    base.error = Some(format!(
+                        "primary download failed: {primary_error}; thumbnail fallback failed: {fallback_error}"
+                    ));
+                }
+            }
+        } else {
+            base.error = Some(primary_error.to_string());
+        }
+    } else {
+        base.error = Some(primary_error.to_string());
     }
     base
+}
+
+fn is_remote_fetch_failure(error: &DownloadError) -> bool {
+    matches!(
+        error,
+        DownloadError::Request { .. }
+            | DownloadError::HttpStatus { .. }
+            | DownloadError::BodyTooLarge
+            | DownloadError::InvalidImage(_)
+    )
+}
+
+fn safe_nhentai_thumbnail_pair(primary: &str, fallback: &str) -> bool {
+    let Ok(primary_url) = reqwest::Url::parse(primary) else {
+        return false;
+    };
+    let Ok(fallback_url) = reqwest::Url::parse(fallback) else {
+        return false;
+    };
+    if primary_url.scheme() != "https"
+        || primary_url.host_str() != Some("i2.nhentai.net")
+        || !primary_url.username().is_empty()
+        || primary_url.password().is_some()
+        || primary_url.port().is_some()
+        || primary_url.query().is_some()
+        || primary_url.fragment().is_some()
+        || fallback_url.scheme() != "https"
+        || fallback_url.host_str() != Some("t2.nhentai.net")
+        || !fallback_url.username().is_empty()
+        || fallback_url.password().is_some()
+        || fallback_url.port().is_some()
+        || fallback_url.query().is_some()
+        || fallback_url.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(fallback_capture) = Regex::new(r"^/galleries/(\d+)/(\d+)t\.(?:webp|jpg)$")
+        .expect("constant nhentai thumbnail regex")
+        .captures(fallback_url.path())
+    else {
+        return false;
+    };
+    let expected_primary = format!(
+        "/galleries/{}/{}.jpg",
+        fallback_capture.get(1).expect("gallery capture").as_str(),
+        fallback_capture.get(2).expect("page capture").as_str()
+    );
+    primary_url.path() == expected_primary
 }
 
 pub(crate) fn public_locator(url: &str) -> String {
@@ -740,6 +883,7 @@ pub fn pages_from_edition(edition: &crate::model::Edition) -> Vec<DownloadPage> 
                     chapter_id: chapter.chapter_id.clone(),
                     ordinal: page.ordinal,
                     locator: asset.locator.clone(),
+                    fallback_locator: None,
                     source_url: page.entry_url.clone(),
                     media_type: asset.media_type.clone(),
                     provenance: asset.provenance.clone(),
@@ -767,6 +911,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
 
     const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0dIDAT\x08\xd7c\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB\x60\x82";
 
@@ -801,6 +946,7 @@ mod tests {
                 chapter_id: "chapter".into(),
                 ordinal: ordinal as u32,
                 locator: format!("{base_url}/{ordinal}.png"),
+                fallback_locator: None,
                 source_url: base_url.into(),
                 media_type: Some("image/png".into()),
                 provenance: Provenance {
@@ -827,6 +973,40 @@ mod tests {
             timeout: Duration::from_secs(5),
             resume: false,
             cancellation: None,
+        }
+    }
+
+    fn test_client() -> PublicHttpClient {
+        PublicHttpClient::new(FetchPolicy::offline(), 0, Duration::from_secs(1)).unwrap()
+    }
+
+    fn test_page(locator: &str, fallback_locator: Option<&str>) -> DownloadPage {
+        DownloadPage {
+            page_id: "chapter:1".into(),
+            chapter_id: "chapter".into(),
+            ordinal: 1,
+            locator: locator.into(),
+            fallback_locator: fallback_locator.map(str::to_string),
+            source_url: "https://hanimeone.me/comic/134202/1".into(),
+            media_type: Some("image/jpeg".into()),
+            provenance: Provenance {
+                adapter_id: "hanimeone".into(),
+                source_url: "https://hanimeone.me/comic/134202/1".into(),
+                observed_at: None,
+                evidence: vec![],
+            },
+        }
+    }
+
+    fn response(body: &[u8]) -> FetchResponse {
+        FetchResponse {
+            status: 200,
+            media_type: Some("image/png".into()),
+            body: body.to_vec(),
+            attempts: 1,
+            final_url: "https://i2.nhentai.net/".into(),
+        }
+    }
         }
     }
 
@@ -880,6 +1060,7 @@ mod tests {
             chapter_id: "chapter".into(),
             ordinal,
             locator: format!("file://{}", image.display()),
+            fallback_locator: None,
             source_url: "file://fixture".into(),
             media_type: Some("image/png".into()),
             provenance: Provenance {
@@ -910,6 +1091,7 @@ mod tests {
             chapter_id: "chapter".into(),
             ordinal: 1,
             locator: "file:///tmp/xxx-does-not-exist.png".into(),
+            fallback_locator: None,
             source_url: "file://fixture".into(),
             media_type: Some("image/png".into()),
             provenance: Provenance {
@@ -986,5 +1168,93 @@ mod tests {
     #[test]
     fn rejects_bad_signature() {
         assert!(validate_image(200, Some("image/png"), b"not image", 100).is_err());
+    }
+
+    #[test]
+    fn original_success_does_not_request_thumbnail_fallback() {
+        let output = std::env::temp_dir().join(format!("xxx-download-primary-{}", now_string()));
+        fs::create_dir_all(&output).unwrap();
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requested);
+        let page = test_page(
+            "https://i2.nhentai.net/galleries/134202/1.jpg",
+            Some("https://t2.nhentai.net/galleries/134202/1t.webp"),
+        );
+        let receipt = download_one_with_fetch(
+            move |locator| {
+                seen.lock().unwrap().push(locator.to_string());
+                Ok(response(ONE_PIXEL_PNG))
+            },
+            &test_client(),
+            &page,
+            &output,
+            false,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            requested.lock().unwrap().as_slice(),
+            &["https://i2.nhentai.net/galleries/134202/1.jpg"]
+        );
+        assert!(receipt.error.is_none());
+        assert!(receipt.provenance.evidence.is_empty());
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn failed_original_requests_strict_thumbnail_fallback_and_records_provenance() {
+        let output = std::env::temp_dir().join(format!("xxx-download-fallback-{}", now_string()));
+        fs::create_dir_all(&output).unwrap();
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requested);
+        let page = test_page(
+            "https://i2.nhentai.net/galleries/134202/1.jpg",
+            Some("https://t2.nhentai.net/galleries/134202/1t.webp"),
+        );
+        let receipt = download_one_with_fetch(
+            move |locator| {
+                seen.lock().unwrap().push(locator.to_string());
+                if locator.starts_with("https://i2.") {
+                    Err(DownloadError::HttpStatus { status: 404 })
+                } else {
+                    Ok(response(ONE_PIXEL_PNG))
+                }
+            },
+            &test_client(),
+            &page,
+            &output,
+            false,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(
+            requested.lock().unwrap().as_slice(),
+            &[
+                "https://i2.nhentai.net/galleries/134202/1.jpg",
+                "https://t2.nhentai.net/galleries/134202/1t.webp"
+            ]
+        );
+        assert!(receipt.error.is_none());
+        assert!(receipt
+            .provenance
+            .evidence
+            .iter()
+            .any(|e| e.reference.contains("nhentai thumbnail fallback")
+                && e.reference.contains("1t.webp")));
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn non_matching_locator_cannot_trigger_thumbnail_fallback() {
+        assert!(!safe_nhentai_thumbnail_pair(
+            "https://i2.nhentai.net/galleries/134202/1.jpg",
+            "https://t2.nhentai.net/galleries/134202/1t.png"
+        ));
+        assert!(!safe_nhentai_thumbnail_pair(
+            "https://i2.nhentai.net/galleries/134202/1.jpg?size=full",
+            "https://t2.nhentai.net/galleries/134202/1t.webp"
+        ));
+        assert!(!safe_nhentai_thumbnail_pair(
+            "https://i2.nhentai.net/galleries/134202/1.jpg",
+            "https://t2.nhentai.net/galleries/134202/2t.webp"
+        ));
     }
 }

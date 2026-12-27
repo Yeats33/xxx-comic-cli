@@ -321,6 +321,7 @@ impl LiveSite {
                     chapter_id: chapter_id.clone(),
                     ordinal,
                     locator,
+                    fallback_locator: None,
                     source_url: entry.url.clone(),
                     media_type: media_type.clone(),
                     provenance: provenance.clone(),
